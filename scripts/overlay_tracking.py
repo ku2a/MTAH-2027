@@ -1,3 +1,11 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = [
+#     "numpy",
+#     "opencv-python-headless",
+#     "imageio-ffmpeg",
+# ]
+# ///
 """Pinta el tracking ATD sobre el video tactico usando la homografia.
 
 Un circulo por jugador detectado, de color segun el equipo, mas el balon.
@@ -5,10 +13,11 @@ Sirve para dos cosas: comprobar a ojo que la alineacion de frames y la
 homografia son correctas, y ver con que calidad de dato se trabaja de verdad
 (huecos, slots que aparecen y desaparecen, balon perdido).
 
-    python src/scripts/overlay_tracking.py --start 12650 --frames 400
+    uv run scripts/overlay_tracking.py --start 12650 --frames 400
 
-Requiere numpy, opencv y imageio-ffmpeg (este ultimo trae su propio binario de
-ffmpeg, asi que no hace falta tener ffmpeg en el sistema).
+Las dependencias van en los metadatos PEP 723 de arriba, asi que `uv run` monta el
+entorno solo y no hace falta tocar el del proyecto. imageio-ffmpeg trae su propio
+binario de ffmpeg, que en este sistema no esta instalado.
 """
 
 import argparse
@@ -21,8 +30,25 @@ from itertools import islice
 import cv2
 import numpy as np
 
-# .../MTAH-2027/src/scripts/overlay_tracking.py -> .../MTAH-2027
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+def _find_root(start):
+    """Raiz del repo: el primer directorio hacia arriba que tenga pyproject.toml.
+
+    Por marcador y no contando dirname(), porque este script ya se ha movido de
+    carpeta dos veces y cada vez la cuenta de niveles quedaba mal, apuntando a un
+    raw/ inexistente en lugar de fallar.
+    """
+    directory = os.path.dirname(os.path.abspath(start))
+    while True:
+        if os.path.isfile(os.path.join(directory, "pyproject.toml")):
+            return directory
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            raise SystemExit("no encuentro la raiz del repo (pyproject.toml) desde "
+                             + os.path.abspath(start))
+        directory = parent
+
+
+ROOT = _find_root(__file__)
 RAW = os.path.join(ROOT, "raw")
 TACTICAL = os.path.join(RAW, "tactical")
 VIDEO = os.path.join(RAW, "BAR-ATH_tactical-001.mp4")
@@ -220,7 +246,7 @@ def open_writer(path, size, fps=FPS):
 
     stream = imageio_ffmpeg.write_frames(
         path, size, fps=fps, codec="libx264", pix_fmt_in="bgr24",
-        macro_block_size=1, output_params=["-crf", "20", "-pix_fmt", "yuv420p"])
+        macro_block_size=1, output_params=["-crf", "20"])
     stream.send(None)
     return (lambda image: stream.send(image.tobytes())), stream.close
 
