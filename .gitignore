@@ -7,7 +7,11 @@
 # ─────────────────────────────────────────────────────────────────────────────
 raw/
 data/
-out/
+out/*
+# La carpeta se versiona (el codigo escribe ahi y la espera existiendo),
+# su contenido no: son derivados del partido.
+!out/.gitkeep
+
 
 # Vídeo e imagen, estén donde estén.
 # Para una figura que SÍ deba ir al repo (documento técnico): git add -f <fichero>
