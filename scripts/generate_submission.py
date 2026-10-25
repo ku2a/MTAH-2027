@@ -15,8 +15,10 @@ SMART_TAGGING_PATH = (
 
 FPS = 25
 RADIO_SUAVIZADO = 50
+FRAMES_CONFIRMACION_CAMBIO = 40
 MAX_RETROCESO_PARADO = 15 * FPS
 RACHA_VISIBLE = 12
+AJUSTE_REANUDACION = -10
 
 KICKOFFS_PUBLICADOS = {
     "1st Half": 11185,
@@ -47,6 +49,49 @@ def suavizar(labels, radio):
     resultado[hay_equipo] = np.where(
         votos_local[hay_equipo] >= votos_visitante[hay_equipo], "H", "A"
     )
+    return resultado
+
+
+def confirmar_cambios_equipo(labels, frames_minimos):
+    """Descarta cambios H/A que no se mantengan durante suficientes frames."""
+    resultado = np.asarray(labels).copy()
+    equipo_confirmado = None
+    equipo_candidato = None
+    inicio_candidato = None
+    duracion_candidato = 0
+
+    for frame, label in enumerate(labels):
+        if label not in ("H", "A"):
+            equipo_candidato = None
+            inicio_candidato = None
+            duracion_candidato = 0
+            continue
+
+        if equipo_confirmado is None:
+            equipo_confirmado = label
+
+        if label == equipo_confirmado:
+            equipo_candidato = None
+            inicio_candidato = None
+            duracion_candidato = 0
+            continue
+
+        if label != equipo_candidato:
+            equipo_candidato = label
+            inicio_candidato = frame
+            duracion_candidato = 1
+        else:
+            duracion_candidato += 1
+
+        if duracion_candidato >= frames_minimos:
+            resultado[inicio_candidato : frame + 1] = equipo_candidato
+            equipo_confirmado = equipo_candidato
+            equipo_candidato = None
+            inicio_candidato = None
+            duracion_candidato = 0
+        else:
+            resultado[frame] = equipo_confirmado
+
     return resultado
 
 
@@ -96,7 +141,7 @@ def detectar_balon_parado(tracking, reanudaciones):
         if evento["tipo"] == "Kick Off (Start)" and evento["parte"] in KICKOFFS_PUBLICADOS:
             reanudacion = KICKOFFS_PUBLICADOS[evento["parte"]]
         else:
-            reanudacion = inicio_tag + desfase
+            reanudacion = inicio_tag + desfase + AJUSTE_REANUDACION
 
         reanudacion = min(reanudacion, evento["fin"], tracking.n_frames)
         limite = max(0, inicio_tag - MAX_RETROCESO_PARADO)
@@ -143,6 +188,7 @@ def main() -> None:
         labels_crudas.append(label)
 
     labels = suavizar(labels_crudas, RADIO_SUAVIZADO)
+    labels = confirmar_cambios_equipo(labels, FRAMES_CONFIRMACION_CAMBIO)
 
     reanudaciones = cargar_reanudaciones(SMART_TAGGING_PATH)
     balon_parado, desfase_reanudacion = detectar_balon_parado(tracking, reanudaciones)
@@ -157,8 +203,10 @@ def main() -> None:
 
     print(f"Generados {tracking.n_frames} frames")
     print(f"Suavizado temporal: +/-{RADIO_SUAVIZADO} frames")
+    print(f"Confirmación de cambio de equipo: {FRAMES_CONFIRMACION_CAMBIO} frames")
     print(f"Reanudaciones automáticas: {len(reanudaciones)}")
     print(f"Desfase estimado hasta el saque: {desfase_reanudacion} frames")
+    print(f"Ajuste de reanudación: {AJUSTE_REANUDACION} frames")
     print(f"H: {np.count_nonzero(labels == 'H')}")
     print(f"A: {np.count_nonzero(labels == 'A')}")
     print(f"D: {np.count_nonzero(labels == 'D')}")
