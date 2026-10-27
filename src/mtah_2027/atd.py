@@ -49,6 +49,24 @@ def _raiz(inicio=__file__):
 RAIZ = _raiz()
 
 
+def source_dir(source):
+    """Folder holding one recording's files (`tactical` or `broadcast`).
+
+    The bundle has been unpacked in more than one layout: data/<source>/<source>/ (zip with a
+    wrapper folder), data/<source>/ (the official layout) and the old raw/<source>/. MTAH_DATA_DIR
+    overrides the data/ root, as in the official games.py.
+    """
+    data_root = os.environ.get("MTAH_DATA_DIR") or os.path.join(RAIZ, "data")
+    candidates = (os.path.join(data_root, source, source),
+                  os.path.join(data_root, source),
+                  os.path.join(RAIZ, "raw", source))
+    stem = "BAR-ATH_%s_atd.xml" % source
+    for folder in candidates:
+        if os.path.isfile(os.path.join(folder, stem)):
+            return folder
+    raise FileNotFoundError("%s not found in any of %s" % (stem, candidates))
+
+
 @dataclass
 class Tracking:
     """Un partido visto por una camara.
@@ -178,7 +196,7 @@ def load(fuente="tactical", cache=True):
     out/cache/*.npz y se invalida sola si el .txt es mas reciente. `cache=False` fuerza
     releer el fichero original.
     """
-    carpeta = os.path.join(RAIZ, "raw", fuente)
+    carpeta = source_dir(fuente)
     sello = "BAR-ATH_%s" % fuente
     ruta_xml = os.path.join(carpeta, sello + "_atd.xml")
     ruta_txt = os.path.join(carpeta, sello + "_atd.txt")

@@ -14,6 +14,14 @@ homografia son correctas, y ver con que calidad de dato se trabaja de verdad
 (huecos, slots que aparecen y desaparecen, balon perdido).
 
     uv run scripts/overlay_tracking.py --start 12650 --frames 400
+    uv run scripts/overlay_tracking.py --public      # the 5 labelled minutes (11185-18684)
+
+Where the public ground truth covers the frame, the GT label is drawn as a big banner on
+top, the frame border flashes for 1 s after every label change ("CHANGE A -> H"), and a
+strip at the bottom shows the GT +/- 15 s around the current frame, so a change can be
+seen coming. The player nearest to the ball gets a white ring and its team and distance
+are printed in the HUD: comparing that with the banner is how to read, by eye, when the
+ground truth decides possession has changed hands.
 
 Las dependencias van en los metadatos PEP 723 de arriba, asi que `uv run` monta el
 entorno solo y no hace falta tocar el del proyecto. imageio-ffmpeg trae su propio
@@ -49,13 +57,13 @@ def _find_root(start):
 
 
 ROOT = _find_root(__file__)
-RAW = os.path.join(ROOT, "raw")
-TACTICAL = os.path.join(RAW, "tactical")
-VIDEO = os.path.join(RAW, "BAR-ATH_tactical-001.mp4")
+DATA = os.path.join(ROOT, "data")
+TACTICAL = os.path.join(DATA, "tactical", "tactical")
+VIDEO = os.path.join(DATA, "BAR-ATH_tactical-001.mp4")
 ATD_RAW = os.path.join(TACTICAL, "BAR-ATH_tactical_atd.txt")
 ATD_META = os.path.join(TACTICAL, "BAR-ATH_tactical_atd.xml")
 HOMOGRAPHY = os.path.join(TACTICAL, "BAR-ATH_tactical_homography.csv")
-GT_PUBLIC = os.path.join(os.path.dirname(ROOT), "more-than-a-hack-2027",
+GT_PUBLIC = os.path.join(ROOT, "docs", "more-than-a-hack-2027",
                          "evaluation", "gt", "BAR-ATH_possession_gt_public.csv")
 
 PITCH_L, PITCH_W = 105.3, 68.0
@@ -70,6 +78,11 @@ TEAM_LABEL = {0: "H", 1: "A"}
 # Etiquetas del ground truth publico, para la chapa de informacion.
 GT_COLOR = {"H": (235, 110, 40), "A": (50, 50, 235), "D": (170, 170, 170),
             "X": (110, 110, 110)}
+GT_TEXT = {"H": "BARCELONA BALL (H)", "A": "ATHLETIC BALL (A)", "D": "DEAD BALL (D)",
+           "X": "NO LABEL (X)"}
+PUBLIC_WINDOW = (11185, 18684)  # inclusive, video frames with public GT labels
+STRIP_SECONDS = 15              # the GT timeline strip shows +/- this many seconds
+FLASH_FRAMES = FPS              # border flash duration after a GT label change
 
 
 def team_of_each_track(meta_path=ATD_META):
@@ -165,7 +178,7 @@ def scale_at(matrix, x, y, metres=1.0):
     return float(distance) if np.isfinite(distance) else 10.0
 
 
-def draw_frame(image, tracking, matrix, team_of_track, frame, gt_label, show_slots):
+def draw_frame(image, tracking, matrix, team_of_track, frame, show_slots):
     xs, ys, slots, ball = tracking
     height, width = image.shape[:2]
 
@@ -187,6 +200,18 @@ def draw_frame(image, tracking, matrix, team_of_track, frame, gt_label, show_slo
                 cv2.putText(image, str(slots[i] + 1), (centre[0] + radius + 2, centre[1] - 2),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.45, COLOR[team], 1, cv2.LINE_AA)
 
+    nearest = None
+    if ball is not None and len(xs):
+        distance = np.hypot((xs - ball[0]) * PITCH_L, (ys - ball[1]) * PITCH_W)
+        i = int(np.argmin(distance))
+        nearest = (TEAM_LABEL[int(team_of_track[slots[i]])], float(distance[i]))
+        if matrix is not None:
+            nx, ny = project(matrix, xs[i:i + 1], ys[i:i + 1])
+            if np.isfinite(nx[0]) and np.isfinite(ny[0]):
+                radius = int(round(max(5.0, min(40.0, scale_at(matrix, xs[i], ys[i], 0.9)))))
+                cv2.circle(image, (int(round(nx[0])), int(round(ny[0]))), radius + 6,
+                           (255, 255, 255), 2, cv2.LINE_AA)
+
     ball_seen = ball is not None and matrix is not None
     if ball_seen:
         bx, by = project(matrix, np.array([ball[0]]), np.array([ball[1]]))
@@ -201,11 +226,68 @@ def draw_frame(image, tracking, matrix, team_of_track, frame, gt_label, show_slo
         else:
             ball_seen = False
 
-    _draw_hud(image, frame, len(xs), ball_seen, gt_label, team_of_track, slots)
+    _draw_hud(image, frame, len(xs), ball_seen, nearest, team_of_track, slots)
     return image
 
 
-def _draw_hud(image, frame, n_tracked, ball_seen, gt_label, team_of_track, slots):
+def draw_gt(image, frame, gt_labels, gt_first, strip_colors):
+    """Banner with the GT label, change flash and a +/- STRIP_SECONDS timeline strip.
+
+    gt_labels is the list of labels for consecutive frames starting at gt_first, and
+    strip_colors the matching (n, 3) uint8 BGR array, so the strip is one array slice.
+    """
+    index = frame - gt_first
+    if not 0 <= index < len(gt_labels):
+        return image
+    height, width = image.shape[:2]
+    label = gt_labels[index]
+    color = GT_COLOR.get(label, (200, 200, 200))
+
+    # Banner, top centre.
+    text = GT_TEXT.get(label, label)
+    (text_w, text_h), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 1.0, 2)
+    x0 = (width - text_w) // 2 - 24
+    cv2.rectangle(image, (x0, 8), (x0 + text_w + 48, 8 + text_h + 26), color, -1)
+    cv2.rectangle(image, (x0, 8), (x0 + text_w + 48, 8 + text_h + 26), (0, 0, 0), 2)
+    cv2.putText(image, text, (x0 + 24, 8 + text_h + 13), cv2.FONT_HERSHEY_SIMPLEX, 1.0,
+                (255, 255, 255), 2, cv2.LINE_AA)
+
+    # Flash for FLASH_FRAMES after the label changed.
+    for back in range(1, FLASH_FRAMES + 1):
+        if index - back < 0:
+            break
+        previous = gt_labels[index - back]
+        if previous != label:
+            cv2.rectangle(image, (0, 0), (width - 1, height - 1), color, 14)
+            change = "CHANGE {} -> {}".format(previous, label)
+            (change_w, _), _ = cv2.getTextSize(change, cv2.FONT_HERSHEY_SIMPLEX, 0.9, 2)
+            position = ((width - change_w) // 2, 8 + text_h + 70)
+            cv2.putText(image, change, position, cv2.FONT_HERSHEY_SIMPLEX, 0.9,
+                        (0, 0, 0), 5, cv2.LINE_AA)
+            cv2.putText(image, change, position, cv2.FONT_HERSHEY_SIMPLEX, 0.9,
+                        (255, 255, 255), 2, cv2.LINE_AA)
+            break
+
+    # Timeline strip, bottom: GT from frame - span to frame + span, cursor in the middle.
+    span = STRIP_SECONDS * FPS
+    left, right, top, bar_h = 40, width - 40, height - 46, 22
+    columns = np.linspace(index - span, index + span, right - left).round().astype(int)
+    inside = (columns >= 0) & (columns < len(gt_labels))
+    strip = np.full((right - left, 3), 40, dtype=np.uint8)
+    strip[inside] = strip_colors[columns[inside]]
+    image[top:top + bar_h, left:right] = strip[None, :, :]
+    cv2.rectangle(image, (left, top), (right, top + bar_h), (0, 0, 0), 1)
+    for second in range(-STRIP_SECONDS, STRIP_SECONDS + 1, 5):
+        tick = left + int((second + STRIP_SECONDS) / (2.0 * STRIP_SECONDS) * (right - left))
+        cv2.line(image, (tick, top + bar_h), (tick, top + bar_h + 6), (255, 255, 255), 1)
+        cv2.putText(image, "{:+d}s".format(second) if second else "now", (tick - 14, top - 5),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
+    middle = (left + right) // 2
+    cv2.line(image, (middle, top - 4), (middle, top + bar_h + 4), (255, 255, 255), 3)
+    return image
+
+
+def _draw_hud(image, frame, n_tracked, ball_seen, nearest, team_of_track, slots):
     panel = image[0:116, 0:560]
     cv2.rectangle(panel, (0, 0), (560, 116), (0, 0, 0), -1)
     cv2.addWeighted(panel, 0.45, image[0:116, 0:560], 0.55, 0, image[0:116, 0:560])
@@ -230,10 +312,10 @@ def _draw_hud(image, frame, n_tracked, ball_seen, gt_label, team_of_track, slots
                 (38, 96), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
                 COLOR_BALL if ball_seen else (90, 90, 240), 1, cv2.LINE_AA)
 
-    if gt_label:
-        cv2.putText(image, "GT: {}".format(gt_label), (262, 96),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.62, GT_COLOR.get(gt_label, (200, 200, 200)),
-                    2, cv2.LINE_AA)
+    if nearest is not None:
+        team, distance = nearest
+        cv2.putText(image, "nearest: {} {:.1f} m".format(team, distance), (262, 96),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.58, GT_COLOR[team], 2, cv2.LINE_AA)
 
 
 def open_writer(path, size, fps=FPS):
@@ -258,7 +340,12 @@ def main():
     parser.add_argument("--out", default=None, help="mp4 de salida")
     parser.add_argument("--slots", action="store_true",
                         help="numerar los slots de tracking")
+    parser.add_argument("--public", action="store_true",
+                        help="render the whole public GT window (overrides --start/--frames)")
     args = parser.parse_args()
+    if args.public:
+        args.start = PUBLIC_WINDOW[0]
+        args.frames = PUBLIC_WINDOW[1] - PUBLIC_WINDOW[0] + 1
 
     out = args.out or os.path.join(
         ROOT, "out", "overlay_{}_{}.mp4".format(args.start, args.start + args.frames - 1))
@@ -268,6 +355,11 @@ def main():
     tracking = read_atd(args.start, args.frames)
     homographies = read_homography(args.start, args.frames)
     gt = read_gt()
+    gt_first = args.start - STRIP_SECONDS * FPS
+    gt_labels = [gt.get(f, "X") for f in range(gt_first, args.start + args.frames
+                                                 + STRIP_SECONDS * FPS)]
+    strip_colors = np.array([GT_COLOR.get(label, (200, 200, 200)) for label in gt_labels],
+                            dtype=np.uint8)
     if len(tracking) != args.frames or len(homographies) != args.frames:
         raise SystemExit("el rango pedido se sale de los datos")
 
@@ -289,8 +381,10 @@ def main():
         matrix, valid = homographies[offset]
         n_invalid += not valid
         n_no_ball += tracking[offset][3] is None
-        write(draw_frame(image, tracking[offset], matrix, team_of_track, frame,
-                         gt.get(frame), args.slots))
+        draw_frame(image, tracking[offset], matrix, team_of_track, frame, args.slots)
+        if gt:
+            draw_gt(image, frame, gt_labels, gt_first, strip_colors)
+        write(image)
 
     capture.release()
     release()

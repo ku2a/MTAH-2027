@@ -33,7 +33,7 @@ def _find_root(start):
 
 
 ROOT = _find_root(__file__)
-OFICIAL = os.path.join(os.path.dirname(ROOT), "more-than-a-hack-2027")
+OFICIAL = os.path.join(ROOT, "docs", "more-than-a-hack-2027")
 sys.path.insert(0, os.path.join(OFICIAL, "evaluation"))
 import possession_metrics as pm  # noqa: E402
 

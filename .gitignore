@@ -6,6 +6,7 @@
 # El repo de entrega es PÚBLICO: nada de esto puede escaparse.
 # ─────────────────────────────────────────────────────────────────────────────
 raw/
+docs/
 data/
 out/*
 # La carpeta se versiona (el codigo escribe ahi y la espera existiendo),
@@ -129,7 +130,7 @@ logs/
 *.key
 credentials.json
 .claude/settings.local.json
-
+.agents/
 # ─────────────────────────────────────────────────────────────────────────────
 # Notas internas: memoria del modelo, no parte del entregable
 # ─────────────────────────────────────────────────────────────────────────────
