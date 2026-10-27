@@ -13,6 +13,18 @@ dependencies = [
     "pandas>=3.1.0",
 ]
 
+[project.optional-dependencies]
+multimodal = [
+    "torch==2.11.0",
+    "torchvision==0.26.0",
+    "transformers==4.57.6",
+    "imageio-ffmpeg>=0.6",
+    "scipy>=1.14",
+    "scikit-learn>=1.6",
+]
+report = ["reportlab>=4", "pypdf>=5"]
+supervised = ["torch==2.11.0", "xgboost==3.4.1", "scipy>=1.14", "requests>=2.32"]
+
 [project.scripts]
 mtah-2027 = "mtah_2027:main"
 

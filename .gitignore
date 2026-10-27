@@ -64,6 +64,7 @@ MANIFEST
 
 # Entornos virtuales
 .venv/
+.venv-multimodal/
 venv/
 env/
 ENV/
