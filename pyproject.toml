@@ -24,6 +24,7 @@ multimodal = [
 ]
 report = ["reportlab>=4", "pypdf>=5"]
 supervised = ["torch==2.11.0", "xgboost==3.4.1", "scipy>=1.14", "requests>=2.32"]
+structured = ["timm==1.0.3", "gdown==6.4.2", "torch-geometric==2.8.1", "imageio-ffmpeg>=0.6"]
 
 [project.scripts]
 mtah-2027 = "mtah_2027:main"
