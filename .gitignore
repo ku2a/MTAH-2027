@@ -133,6 +133,6 @@ credentials.json
 # ─────────────────────────────────────────────────────────────────────────────
 # Notas internas: memoria del modelo, no parte del entregable
 # ─────────────────────────────────────────────────────────────────────────────
-Brain/
+docs/
 CLAUDE.md
 AGENTS.md
