@@ -23,7 +23,8 @@ Pipeline (everything derived by code from the provided data; no per-frame consta
   7. labels: H/A/D inside each half, D between the end of the 1st half and the 2nd kick-off,
      X elsewhere (not graded).
 Writes out/submission/<name>.csv. Run from the repo root:
-    uv run python scripts/make_submission.py [--variant v4|v3|v5] [--name NAME]
+    uv run python scripts/make_submission.py [--variant v4|v3|v5|v5b] [--name NAME]
+v5b = v5 (`mid` pseudo-labels) with the team temperature fixed at 0.4, chosen on Metrica (exp-046/048).
 """
 import argparse
 import hashlib
@@ -49,6 +50,7 @@ LABELS = np.array(list("HADX"))
 SEEDS = range(5)
 TEMPS = [0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7, 0.85, 1.0]
 POSS_PER_MIN = 3.0
+V5B_TEMP = 0.4  # exp-046: best team temperature on Metrica with `mid` labels; exp-048 on BAR-ATH
 PRIOR_D = 0.352  # Metrica dead share (exp-019)
 D_PARAMS = dict(temp_d=0.3, min_dead_s=4.0, stops_per_min=1.0, mean_dead_s=15.0, bias=-0.5)  # exp-020b
 OUT_MARGIN = 1.0  # m outside the pitch
@@ -77,7 +79,7 @@ def build(variant="v4", temp=None):
 
     from hmmlib import Ctx  # imported after the patch so labels() and attack_sign() use it
     ctx = Ctx()
-    if variant == "v5":
+    if variant in ("v5", "v5b"):
         ctx.lab = featlib.relabel(ctx.lab, "mid")
         ctx.prior = np.mean(ctx.lab["team"][ctx.lab["train"]] == 1)
     X_free, _ = featlib.load_families(FREE)
@@ -87,11 +89,12 @@ def build(variant="v4", temp=None):
     p_both = np.mean([ctx.oof(X_all, seed=s) for s in SEEDS], 0)
     ctx.scores(p_free, "ball-free model")
     ctx.scores(p_both, "all-features model")
-    if variant in ("v4", "v5"):
+    if variant in ("v4", "v5", "v5b"):
         p_ball = np.mean([ctx.oof(X_ball, seed=s) for s in SEEDS], 0)
         ctx.scores(p_ball, "ball-families-only model")
         p_vis = _sigmoid(_logit(p_ball) + _logit(p_free) - _logit(ctx.prior))
     else:
+        p_ball = None
         p_vis = p_both
     del X_free, X_ball, X_all
 
@@ -104,6 +107,8 @@ def build(variant="v4", temp=None):
         f = pm.fill_abstentions(ctx.decode(ctx.bv, p_both, p_free, segs=periods, temp=t), periods)
         return len(pm.possession_spells(f, periods)) / minutes
 
+    if temp is None and variant == "v5b":
+        temp = V5B_TEMP
     if temp is None:
         temp = min(TEMPS, key=lambda t: abs(rate(t) - POSS_PER_MIN))
     print(f"temperature {temp} ({rate(temp):.2f} possessions/min, team-only decoder)")
@@ -120,8 +125,8 @@ def build(variant="v4", temp=None):
     L, W = float(atd.CAMPO[0]), float(atd.CAMPO[1])
     with np.errstate(invalid="ignore"):
         ball_out = (bm[:, 0] < -OUT_MARGIN) | (bm[:, 0] > L + OUT_MARGIN) | (bm[:, 1] < -OUT_MARGIN) | (bm[:, 1] > W + OUT_MARGIN)
-    return dict(tr=tr, ctx=ctx, periods=periods, p_both=p_both, p_free=p_free, p_vis=p_vis, temp=temp, p_dead=p_dead,
-                ball_out=ball_out)
+    return dict(tr=tr, ctx=ctx, periods=periods, p_both=p_both, p_free=p_free, p_ball=p_ball, p_vis=p_vis, temp=temp,
+                p_dead=p_dead, ball_out=ball_out, prior=ctx.prior)
 
 
 def decode(m, vis):
@@ -133,10 +138,11 @@ def decode(m, vis):
     p_team = np.where(vis, m["p_vis"], m["p_free"])
     pred = np.full(len(vis), 3, np.int8)
     kw = dict(temp_t=m["temp"], **D_PARAMS)
+    prior = m["prior"] if "prior" in m else m["ctx"].prior  # older exploration scripts pass a ctx
     for a, b in m["periods"]:
-        first = viterbi3(p_team[a:b], m["p_dead"][a:b], m["ctx"].prior, PRIOR_D, **kw)
+        first = viterbi3(p_team[a:b], m["p_dead"][a:b], prior, PRIOR_D, **kw)
         force = extend_only(out[a:b], first == 2, 5 * featlib.FPS)
-        pred[a:b] = viterbi3(p_team[a:b], m["p_dead"][a:b], m["ctx"].prior, PRIOR_D, force_dead=force, **kw)
+        pred[a:b] = viterbi3(p_team[a:b], m["p_dead"][a:b], prior, PRIOR_D, force_dead=force, **kw)
     (_, end1), (ko2, _) = m["periods"]
     pred[end1:ko2] = 2  # half-time and the 2nd-half line-up are dead ball
     return pred
@@ -144,7 +150,7 @@ def decode(m, vis):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--variant", choices=("v4", "v3", "v5"), default="v4")
+    ap.add_argument("--variant", choices=("v4", "v3", "v5", "v5b"), default="v4")
     ap.add_argument("--name", default=None, help="default: submission_<variant>")
     args = ap.parse_args()
     args.name = args.name or f"submission_{args.variant}"

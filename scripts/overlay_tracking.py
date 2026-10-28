@@ -17,6 +17,9 @@ homografia son correctas, y ver con que calidad de dato se trabaja de verdad
     uv run scripts/overlay_tracking.py --public      # the 5 labelled minutes (11185-18684)
     uv run scripts/overlay_tracking.py --start 136000 --frames 15000 \
         --pred out/submission/submission_v3.csv       # 10 min of our predictions, no GT there
+    uv run scripts/overlay_tracking.py --start 11185 --frames 79467 \
+        --pred out/submission/submission_v4.csv --pred2 out/submission/submission_v5b.csv
+                                                      # whole 1st half, v4 + v5b strip
 
 Where the public ground truth covers the frame, the GT label is drawn as a big banner on
 top, the frame border flashes for 1 s after every label change ("CHANGE A -> H"), and a
@@ -293,6 +296,30 @@ def draw_gt(image, frame, gt_labels, gt_first, strip_colors, prefix=""):
     return image
 
 
+def draw_second(image, frame, labels2, first, colors2, main_labels, name):
+    """Second prediction (--pred2): a strip above the main one and a small tag, red if it
+    disagrees with the main label on the current frame."""
+    index = frame - first
+    if not 0 <= index < len(labels2):
+        return image
+    height, width = image.shape[:2]
+    label, main = labels2[index], main_labels[index]
+    span = STRIP_SECONDS * FPS
+    left, right, top, bar_h = 40, width - 40, height - 46 - 40, 14
+    columns = np.linspace(index - span, index + span, right - left).round().astype(int)
+    inside = (columns >= 0) & (columns < len(labels2))
+    strip = np.full((right - left, 3), 40, dtype=np.uint8)
+    strip[inside] = colors2[columns[inside]]
+    image[top:top + bar_h, left:right] = strip[None, :, :]
+    cv2.rectangle(image, (left, top), (right, top + bar_h), (0, 0, 0), 1)
+    differs = label != main
+    tag = "{}: {}{}".format(name, label, "  (DIFF)" if differs else "")
+    color = (60, 60, 255) if differs else (255, 255, 255)
+    cv2.putText(image, tag, (width - 330, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 5, cv2.LINE_AA)
+    cv2.putText(image, tag, (width - 330, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2, cv2.LINE_AA)
+    return image
+
+
 def _draw_hud(image, frame, n_tracked, ball_seen, nearest, team_of_track, slots):
     panel = image[0:116, 0:560]
     cv2.rectangle(panel, (0, 0), (560, 116), (0, 0, 0), -1)
@@ -348,6 +375,8 @@ def main():
                         help="numerar los slots de tracking")
     parser.add_argument("--pred", default=None,
                         help="submission csv (frame,label) to draw instead of the public GT")
+    parser.add_argument("--pred2", default=None,
+                        help="second submission csv, drawn as a thin strip + tag (e.g. v5b vs v4)")
     parser.add_argument("--public", action="store_true",
                         help="render the whole public GT window (overrides --start/--frames)")
     args = parser.parse_args()
@@ -370,6 +399,13 @@ def main():
                                                  + STRIP_SECONDS * FPS)]
     strip_colors = np.array([GT_COLOR.get(label, (200, 200, 200)) for label in gt_labels],
                             dtype=np.uint8)
+    labels2 = colors2 = None
+    if args.pred2:
+        second = read_gt(args.pred2)
+        labels2 = [second.get(f, "X") for f in range(gt_first, args.start + args.frames
+                                                     + STRIP_SECONDS * FPS)]
+        colors2 = np.array([GT_COLOR.get(label, (200, 200, 200)) for label in labels2], dtype=np.uint8)
+        name2 = os.path.splitext(os.path.basename(args.pred2))[0].replace("submission_", "")
     if len(tracking) != args.frames or len(homographies) != args.frames:
         raise SystemExit("el rango pedido se sale de los datos")
 
@@ -394,6 +430,8 @@ def main():
         draw_frame(image, tracking[offset], matrix, team_of_track, frame, args.slots)
         if gt:
             draw_gt(image, frame, gt_labels, gt_first, strip_colors, prefix)
+        if labels2 is not None:
+            draw_second(image, frame, labels2, gt_first, colors2, gt_labels, name2)
         write(image)
 
     capture.release()
