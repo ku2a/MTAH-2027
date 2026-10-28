@@ -1,12 +1,17 @@
-"""Build the possession file for all 199,319 frames (v3: exp-013 (e) team model + joint H/A/D decoder).
+"""Build the possession file for all 199,319 frames (v4: v3 + ball/shape product of experts, exp-028).
 
 Pipeline (everything derived by code from the provided data; no per-frame constants of this match):
   1. periods: kick-off and end of each half detected from the tracking + referee whistles
      (src/mtah_2027/periods.py);
-  2. pseudo-labels (exp-003 hold-last-clear-control) and feature families (out/explore/features,
-     produced by scripts/explore/fe_geometry.py, fe_temporal.py, fb_ball.py);
-  3. out-of-fold GBMs: P(A) from all features (ball-visible frames) and from ball-free features
-     (ball gaps), averaged over 5 seeds; the public GT window +-1 min is never used for training;
+  2. pseudo-labels (exp-003 hold-last-clear-control; the experimental v5 moves each team switch to halfway
+     through the ball's flight, exp-027; it does NOT transfer to this match, exp-029) and
+     feature families (out/explore/features, produced by scripts/explore/fe_geometry.py,
+     fe_temporal.py, fb_ball.py);
+  3. out-of-fold GBMs, averaged over 5 seeds; the public GT window +-1 min is never used for training:
+     P_free from ball-free features (ball gaps), P_both from all features, P_ball from the ball
+     families only. Team probability on ball-visible frames: v4 = product of experts
+     logit(P_ball) + logit(P_free) - logit(prior) (exp-023/026: the shape no longer outvotes who
+     plays the ball) in v4/v5; v3 = P_both;
   4. team temperature chosen without GT on the team-only decoder (v2: full-match possession rate
      closest to ~3 per minute, literature);
   5. P(dead): ball-free live/dead GBM trained on the 3 public Metrica matches (human event labels of
@@ -18,7 +23,7 @@ Pipeline (everything derived by code from the provided data; no per-frame consta
   7. labels: H/A/D inside each half, D between the end of the 1st half and the 2nd kick-off,
      X elsewhere (not graded).
 Writes out/submission/<name>.csv. Run from the repo root:
-    uv run python scripts/make_submission.py [--name NAME]
+    uv run python scripts/make_submission.py [--variant v4|v3|v5] [--name NAME]
 """
 import argparse
 import hashlib
@@ -49,7 +54,16 @@ D_PARAMS = dict(temp_d=0.3, min_dead_s=4.0, stops_per_min=1.0, mean_dead_s=15.0,
 OUT_MARGIN = 1.0  # m outside the pitch
 
 
-def build():
+def _logit(p):
+    p = np.clip(p, 1e-3, 1 - 1e-3)
+    return np.log(p / (1 - p))
+
+
+def _sigmoid(x):
+    return 1 / (1 + np.exp(-x))
+
+
+def build(variant="v4", temp=None):
     """Everything the decoder needs, derived from the data (steps 1-5). Returns a dict."""
     # 1) periods from the data
     tr = featlib.load_tracking()
@@ -63,16 +77,26 @@ def build():
 
     from hmmlib import Ctx  # imported after the patch so labels() and attack_sign() use it
     ctx = Ctx()
+    if variant == "v5":
+        ctx.lab = featlib.relabel(ctx.lab, "mid")
+        ctx.prior = np.mean(ctx.lab["team"][ctx.lab["train"]] == 1)
     X_free, _ = featlib.load_families(FREE)
     X_ball, _ = featlib.load_families(BALL)
     X_all = np.concatenate([X_free, X_ball], 1)
     p_free = np.mean([ctx.oof(X_free, seed=s) for s in SEEDS], 0)
     p_both = np.mean([ctx.oof(X_all, seed=s) for s in SEEDS], 0)
-    del X_free, X_ball, X_all
     ctx.scores(p_free, "ball-free model")
     ctx.scores(p_both, "all-features model")
+    if variant in ("v4", "v5"):
+        p_ball = np.mean([ctx.oof(X_ball, seed=s) for s in SEEDS], 0)
+        ctx.scores(p_ball, "ball-families-only model")
+        p_vis = _sigmoid(_logit(p_ball) + _logit(p_free) - _logit(ctx.prior))
+    else:
+        p_vis = p_both
+    del X_free, X_ball, X_all
 
-    # 4) team temperature from the full-match possession rate (no GT), team-only decoder
+    # 4) team temperature from the full-match possession rate (no GT), team-only decoder; kept on
+    #    P_both in v4 too, as validated in exp-023/026 (temperature 0.85)
     from hmmlib import pm, FPS
     minutes = sum(b - a for a, b in periods) / FPS / 60
 
@@ -80,7 +104,8 @@ def build():
         f = pm.fill_abstentions(ctx.decode(ctx.bv, p_both, p_free, segs=periods, temp=t), periods)
         return len(pm.possession_spells(f, periods)) / minutes
 
-    temp = min(TEMPS, key=lambda t: abs(rate(t) - POSS_PER_MIN))
+    if temp is None:
+        temp = min(TEMPS, key=lambda t: abs(rate(t) - POSS_PER_MIN))
     print(f"temperature {temp} ({rate(temp):.2f} possessions/min, team-only decoder)")
 
     # 5) P(dead) from the Metrica model
@@ -95,7 +120,7 @@ def build():
     L, W = float(atd.CAMPO[0]), float(atd.CAMPO[1])
     with np.errstate(invalid="ignore"):
         ball_out = (bm[:, 0] < -OUT_MARGIN) | (bm[:, 0] > L + OUT_MARGIN) | (bm[:, 1] < -OUT_MARGIN) | (bm[:, 1] > W + OUT_MARGIN)
-    return dict(tr=tr, ctx=ctx, periods=periods, p_both=p_both, p_free=p_free, temp=temp, p_dead=p_dead,
+    return dict(tr=tr, ctx=ctx, periods=periods, p_both=p_both, p_free=p_free, p_vis=p_vis, temp=temp, p_dead=p_dead,
                 ball_out=ball_out)
 
 
@@ -105,7 +130,7 @@ def decode(m, vis):
     out = vis & m["ball_out"]
     s_ = pd.Series(out)
     out &= s_.groupby(s_.ne(s_.shift()).cumsum()).transform("size").values >= featlib.FPS // 2
-    p_team = np.where(vis, m["p_both"], m["p_free"])
+    p_team = np.where(vis, m["p_vis"], m["p_free"])
     pred = np.full(len(vis), 3, np.int8)
     kw = dict(temp_t=m["temp"], **D_PARAMS)
     for a, b in m["periods"]:
@@ -119,9 +144,11 @@ def decode(m, vis):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--name", default="submission_v3")
+    ap.add_argument("--variant", choices=("v4", "v3", "v5"), default="v4")
+    ap.add_argument("--name", default=None, help="default: submission_<variant>")
     args = ap.parse_args()
-    m = build()
+    args.name = args.name or f"submission_{args.variant}"
+    m = build(args.variant)
     pred = decode(m, m["ctx"].bv)
 
     out_dir = os.path.join(ROOT, "out", "submission")

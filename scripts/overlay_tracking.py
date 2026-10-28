@@ -15,6 +15,8 @@ homografia son correctas, y ver con que calidad de dato se trabaja de verdad
 
     uv run scripts/overlay_tracking.py --start 12650 --frames 400
     uv run scripts/overlay_tracking.py --public      # the 5 labelled minutes (11185-18684)
+    uv run scripts/overlay_tracking.py --start 136000 --frames 15000 \
+        --pred out/submission/submission_v3.csv       # 10 min of our predictions, no GT there
 
 Where the public ground truth covers the frame, the GT label is drawn as a big banner on
 top, the frame border flashes for 1 s after every label change ("CHANGE A -> H"), and a
@@ -22,6 +24,10 @@ strip at the bottom shows the GT +/- 15 s around the current frame, so a change 
 seen coming. The player nearest to the ball gets a white ring and its team and distance
 are printed in the HUD: comparing that with the banner is how to read, by eye, when the
 ground truth decides possession has changed hands.
+
+With --pred <csv> (a submission file, frame,label) the banner, flash and strip show our
+predicted labels instead of the GT, prefixed with "PRED", so the model can be watched on
+frames that have no public labels.
 
 Las dependencias van en los metadatos PEP 723 de arriba, asi que `uv run` monta el
 entorno solo y no hace falta tocar el del proyecto. imageio-ffmpeg trae su propio
@@ -230,7 +236,7 @@ def draw_frame(image, tracking, matrix, team_of_track, frame, show_slots):
     return image
 
 
-def draw_gt(image, frame, gt_labels, gt_first, strip_colors):
+def draw_gt(image, frame, gt_labels, gt_first, strip_colors, prefix=""):
     """Banner with the GT label, change flash and a +/- STRIP_SECONDS timeline strip.
 
     gt_labels is the list of labels for consecutive frames starting at gt_first, and
@@ -244,7 +250,7 @@ def draw_gt(image, frame, gt_labels, gt_first, strip_colors):
     color = GT_COLOR.get(label, (200, 200, 200))
 
     # Banner, top centre.
-    text = GT_TEXT.get(label, label)
+    text = prefix + GT_TEXT.get(label, label)
     (text_w, text_h), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 1.0, 2)
     x0 = (width - text_w) // 2 - 24
     cv2.rectangle(image, (x0, 8), (x0 + text_w + 48, 8 + text_h + 26), color, -1)
@@ -340,6 +346,8 @@ def main():
     parser.add_argument("--out", default=None, help="mp4 de salida")
     parser.add_argument("--slots", action="store_true",
                         help="numerar los slots de tracking")
+    parser.add_argument("--pred", default=None,
+                        help="submission csv (frame,label) to draw instead of the public GT")
     parser.add_argument("--public", action="store_true",
                         help="render the whole public GT window (overrides --start/--frames)")
     args = parser.parse_args()
@@ -348,13 +356,15 @@ def main():
         args.frames = PUBLIC_WINDOW[1] - PUBLIC_WINDOW[0] + 1
 
     out = args.out or os.path.join(
-        ROOT, "out", "overlay_{}_{}.mp4".format(args.start, args.start + args.frames - 1))
+        ROOT, "out", "overlay_{}{}_{}.mp4".format(
+            "pred_" if args.pred else "", args.start, args.start + args.frames - 1))
     os.makedirs(os.path.dirname(out), exist_ok=True)
 
     team_of_track = team_of_each_track()
     tracking = read_atd(args.start, args.frames)
     homographies = read_homography(args.start, args.frames)
-    gt = read_gt()
+    gt = read_gt(args.pred) if args.pred else read_gt()
+    prefix = "PRED: " if args.pred else ""
     gt_first = args.start - STRIP_SECONDS * FPS
     gt_labels = [gt.get(f, "X") for f in range(gt_first, args.start + args.frames
                                                  + STRIP_SECONDS * FPS)]
@@ -383,7 +393,7 @@ def main():
         n_no_ball += tracking[offset][3] is None
         draw_frame(image, tracking[offset], matrix, team_of_track, frame, args.slots)
         if gt:
-            draw_gt(image, frame, gt_labels, gt_first, strip_colors)
+            draw_gt(image, frame, gt_labels, gt_first, strip_colors, prefix)
         write(image)
 
     capture.release()

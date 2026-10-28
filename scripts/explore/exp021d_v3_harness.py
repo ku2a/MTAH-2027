@@ -13,7 +13,7 @@ import make_submission as ms  # noqa: E402
 from common import HALVES as OFFICIAL, LO, HI, pm  # noqa: E402
 
 BLOCK, KO2 = 7500, 113742
-m = ms.build()
+m = ms.build("v3")
 ctx = m["ctx"]
 bv = ctx.bv
 # donors exactly as the exp-007 harness (official halves), not the detected ones

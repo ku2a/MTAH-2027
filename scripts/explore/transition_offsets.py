@@ -1,7 +1,7 @@
 """How far off are v3's transitions, and why does spellF1 still come out high? (read-only, public window)
 For each GT transition: distance to the nearest predicted transition with the same destination label.
 For each GT possession: best IoU with a predicted possession of the same team.
-    uv run python scripts/explore/transition_offsets.py
+    uv run python scripts/explore/transition_offsets.py [submission_name]
 """
 import os
 
@@ -10,7 +10,9 @@ import numpy as np
 from common import ROOT, LO, HI, gt_codes, pm
 
 gt = gt_codes()
-pred = pm.label_codes(pm.read_label_csv(os.path.join(ROOT, "out", "submission", "submission_v3.csv")))
+import sys
+NAME = sys.argv[1] if len(sys.argv) > 1 else "submission_v3"
+pred = pm.label_codes(pm.read_label_csv(os.path.join(ROOT, "out", "submission", f"{NAME}.csv")))
 pred = pm.fill_abstentions(pred, [(LO, HI)])
 runs = [(LO, HI)]
 gtt, prt = pm.transitions(gt, runs), pm.transitions(pred, runs)

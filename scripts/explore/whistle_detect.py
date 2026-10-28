@@ -12,7 +12,7 @@ import pandas as pd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 AUDIO = os.path.join(ROOT, "out", "audio")
-THR = float(sys.argv[1]) if len(sys.argv) > 1 else 25.0
+THR = float(sys.argv[1]) if __name__ == "__main__" and len(sys.argv) > 1 else 25.0  # argv only when run as a script
 HZ = (3700, 4100)
 MERGE_S, MIN_S = 0.10, 0.10
 

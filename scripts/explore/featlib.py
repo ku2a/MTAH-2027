@@ -136,6 +136,53 @@ def labels(tr):
                 blocks=blocks, dmin=dmin, near_team=near_team, gt=gt_codes())
 
 
+def run_bounds(mask):
+    """Start/end (inclusive) of runs of True."""
+    d = np.diff(np.r_[0, mask.astype(np.int8), 0])
+    return np.flatnonzero(d == 1), np.flatnonzero(d == -1) - 1
+
+
+def timed_team_labels(dmin, near_team, vis, periods, mode):
+    """Pseudo-labels with the team switch placed according to `mode` (exp-027, T10):
+    base = 11 frames into the new team's stable control run (exp-003, same as labels()); ctrl = first
+    frame of that run; release = frame after the old team's last close frame; mid = halfway between
+    release and ctrl (what the official GT seems to do, exp-010)."""
+    close = np.where((dmin < CTRL_DIST) & vis, near_team, -1).astype(np.int8)
+    team = np.full(len(dmin), -1, np.int8)
+    for a, b in periods:
+        c = close[a:b]
+        # stable control runs: a run of the same team close to the ball lasting >= CTRL_FRAMES
+        runs = []
+        for t in (0, 1):
+            s, e = run_bounds(c == t)
+            keep = (e - s + 1) >= CTRL_FRAMES
+            runs += [(int(x), int(y), t) for x, y in zip(s[keep], e[keep])]
+        runs.sort()
+        lab = np.full(b - a, -1, np.int8)
+        prev_team, prev_from = -1, 0
+        for s, e, t in runs:
+            if t != prev_team:
+                if prev_team < 0:
+                    sw = s + CTRL_FRAMES - 1 if mode == "base" else s
+                else:
+                    last_old = np.flatnonzero(c[prev_from:s] == prev_team)
+                    rel = prev_from + last_old[-1] + 1 if len(last_old) else s
+                    sw = {"base": s + CTRL_FRAMES - 1, "ctrl": s, "release": rel, "mid": (rel + s) // 2}[mode]
+                lab[sw:] = t
+                prev_team = t
+            prev_from = max(prev_from, s)
+        team[a:b] = lab
+    return team
+
+
+def relabel(lab, mode):
+    """labels() output with the team switch timing of timed_team_labels(mode); same masks otherwise."""
+    team = timed_team_labels(lab["dmin"], lab["near_team"], lab["ball"], PLAY, mode)
+    pub = np.zeros(len(team), bool)
+    pub[LO - MARGIN:HI + MARGIN] = True
+    return dict(lab, team=team, train=lab["play"] & lab["ball"] & (team >= 0) & ~pub)
+
+
 def save_family(family, X, names):
     X = np.asarray(X, np.float32)
     assert X.ndim == 2 and X.shape[1] == len(names), (X.shape, len(names))
