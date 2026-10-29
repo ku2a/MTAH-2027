@@ -67,6 +67,22 @@ def source_dir(source):
     raise FileNotFoundError("%s not found in any of %s" % (stem, candidates))
 
 
+def video_path(source="tactical"):
+    """Path to one recording's mp4.
+
+    Official layout: <data_root>/<source>/BAR-ATH_<source>.mp4, next to the tracking files.
+    Our local unpack keeps it at data/BAR-ATH_<source>-001.mp4, so that is the fallback.
+    """
+    data_root = os.environ.get("MTAH_DATA_DIR") or os.path.join(RAIZ, "data")
+    candidates = (os.path.join(data_root, source, "BAR-ATH_%s.mp4" % source),
+                  os.path.join(data_root, source, source, "BAR-ATH_%s.mp4" % source),
+                  os.path.join(data_root, "BAR-ATH_%s-001.mp4" % source))
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    raise FileNotFoundError("BAR-ATH_%s video not found in any of %s" % (source, candidates))
+
+
 @dataclass
 class Tracking:
     """Un partido visto por una camara.

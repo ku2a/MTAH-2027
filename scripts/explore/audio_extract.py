@@ -5,12 +5,16 @@ and duration.
 """
 import os
 import subprocess
+import sys
 
 import imageio_ffmpeg
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-VIDEO = os.path.join(ROOT, "data", "BAR-ATH_tactical-001.mp4")
+sys.path.insert(0, os.path.join(ROOT, "src"))
+from mtah_2027 import atd  # noqa: E402
+
+VIDEO = atd.video_path("tactical")  # honours MTAH_DATA_DIR
 OUT_DIR = os.path.join(ROOT, "out", "audio")
 SR = 22050
 
