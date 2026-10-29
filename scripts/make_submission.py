@@ -196,7 +196,8 @@ def main():
     out_dir = os.path.join(ROOT, "out", "submission")
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, f"{args.name}.csv")
-    with open(path, "w") as f:
+    # newline="\n": byte-identical output (and sha256) on every OS
+    with open(path, "w", newline="\n") as f:
         f.write("frame,label\n")
         f.writelines(f"{i},{LABELS[c]}\n" for i, c in enumerate(pred))
     sha = hashlib.sha256(open(path, "rb").read()).hexdigest()
