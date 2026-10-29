@@ -142,15 +142,17 @@ def run_bounds(mask):
     return np.flatnonzero(d == 1), np.flatnonzero(d == -1) - 1
 
 
-def timed_team_labels(dmin, near_team, vis, periods, mode):
-    """Pseudo-labels with the team switch placed according to `mode` (exp-027, T10):
+def timed_team_labels(dmin, near_team, vis, periods, mode, max_flight=4 * FPS):
+    """Pseudo-labels with the team switch placed according to `mode` (exp-027, T10; exp-055, T16):
     base = 11 frames into the new team's stable control run (exp-003, same as labels()); ctrl = first
     frame of that run; release = frame after the old team's last close frame; mid = halfway between
-    release and ctrl (what the official GT seems to do, exp-010)."""
+    release and ctrl; clean_mid = mid when the flight is <= max_flight with >= 50% ball visibility,
+    else ctrl (prevents placing switches halfway across long ball gaps or stoppages, exp-055)."""
     close = np.where((dmin < CTRL_DIST) & vis, near_team, -1).astype(np.int8)
     team = np.full(len(dmin), -1, np.int8)
     for a, b in periods:
         c = close[a:b]
+        v_sub = vis[a:b]
         # stable control runs: a run of the same team close to the ball lasting >= CTRL_FRAMES
         runs = []
         for t in (0, 1):
@@ -167,7 +169,11 @@ def timed_team_labels(dmin, near_team, vis, periods, mode):
                 else:
                     last_old = np.flatnonzero(c[prev_from:s] == prev_team)
                     rel = prev_from + last_old[-1] + 1 if len(last_old) else s
-                    sw = {"base": s + CTRL_FRAMES - 1, "ctrl": s, "release": rel, "mid": (rel + s) // 2}[mode]
+                    if mode == "clean_mid":
+                        ok_flight = (s - rel <= max_flight) and (s == rel or v_sub[rel:s].mean() >= 0.5)
+                        sw = (rel + s) // 2 if ok_flight else s
+                    else:
+                        sw = {"base": s + CTRL_FRAMES - 1, "ctrl": s, "release": rel, "mid": (rel + s) // 2}[mode]
                 lab[sw:] = t
                 prev_team = t
             prev_from = max(prev_from, s)

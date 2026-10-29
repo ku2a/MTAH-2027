@@ -65,12 +65,12 @@ def base_signals(xy, team, pitch):
     return pd.DataFrame(sig)
 
 
-def context_features(sig):
+def context_features(sig, windows_s=WINDOWS_S):
     """Multi-scale past / centred / future rolling means + future-minus-past deltas."""
     cols = {}
     for c in sig.columns:
         s = sig[c]
-        for w_s in WINDOWS_S:
+        for w_s in windows_s:
             w = w_s * FPS
             past = s.rolling(w, min_periods=1).mean()
             fut = s[::-1].rolling(w, min_periods=1).mean()[::-1]
@@ -82,8 +82,18 @@ def context_features(sig):
     return pd.DataFrame(cols).astype(np.float32)
 
 
-def dead_features(xy, team, pitch):
-    return context_features(base_signals(xy, team, pitch))
+def dead_features(xy, team, pitch, windows_s=WINDOWS_S):
+    sig = base_signals(xy, team, pitch)
+    if windows_s != WINDOWS_S:
+        sig = sig.astype(np.float32)
+    return context_features(sig, windows_s=windows_s)
+
+
+def mask_no_velocity(xy, vel):
+    """Mask out off-camera held/interpolated slots whose provider velocity is NaN (exp-055, D-T10)."""
+    out = xy.copy()
+    out[~np.isfinite(vel)] = np.nan
+    return out
 
 
 def dedupe(xy, team, max_per_team=11):
@@ -125,7 +135,7 @@ def truncate_like(xy, counts, block=250, rng=None):
     return xy
 
 
-def metrica_dead_model(counts, seed=0, step=5):
+def metrica_dead_model(counts, seed=0, step=5, windows_s=WINDOWS_S):
     """exp-021 model: HistGradientBoosting P(dead) trained on the 3 Metrica matches, each used twice
     (clean + camera-truncated with our visible-player `counts`). Deterministic for a given input."""
     from sklearn.ensemble import HistGradientBoostingClassifier
@@ -135,7 +145,7 @@ def metrica_dead_model(counts, seed=0, step=5):
         g = load_game(gid)
         play = g.period > 0
         for xy in (g.xy, truncate_like(g.xy, counts, rng=np.random.default_rng(gid))):
-            X.append(dead_features(xy, g.team, PITCH).values[play][::step].astype(np.float32))
+            X.append(dead_features(xy, g.team, PITCH, windows_s=windows_s).values[play][::step].astype(np.float32))
             y.append(g.dead[play][::step])
     return HistGradientBoostingClassifier(max_iter=300, random_state=seed).fit(np.concatenate(X), np.concatenate(y))
 
