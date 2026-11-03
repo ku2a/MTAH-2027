@@ -131,6 +131,7 @@ logs/
 credentials.json
 .claude/settings.local.json
 .agents/
+.claude/
 # ─────────────────────────────────────────────────────────────────────────────
 # Notas internas: memoria del modelo, no parte del entregable
 # ─────────────────────────────────────────────────────────────────────────────

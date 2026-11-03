@@ -27,9 +27,15 @@ Pipeline (everything derived by code from the provided data; no per-frame consta
   7. labels: H/A/D inside each half, D between the end of the 1st half and the 2nd kick-off,
      X elsewhere (not graded).
 Writes out/submission/<name>.csv. Run from the repo root:
-    uv run python scripts/make_submission.py [--variant v4|v3|v5|v5b|v6] [--name NAME]
+    uv run python scripts/make_submission.py [--variant v4|v3|v5|v5b|v6|v7|v7b] [--name NAME]
 v5b = v5 (`mid` pseudo-labels) with the team temperature fixed at 0.4, chosen on Metrica (exp-046/048).
 v6  = v4 + GK cleaning (exp-054) + P(dead) NaN-vel mask & <=8s windows + 0.5*(base+clean_mid) P_ball at T=0.6 (exp-055).
+v7  = v6 with the team emissions trained on the REAL provider labels of the 7 public DFL matches (exp-059/063/067,
+      scripts/dfl_emissions.py): P_free from the 5 fe_geometry families, P_ball from the 5 ball families (GK-cleaned),
+      product of experts with the DFL away prior, T=0.6. Dead model, GK cleaning and decoder as in v6.
+      Needs data/external/dfl (scripts/download_dfl.py); caches in out/cache/dfl/.
+v7b = v7 with the DFL training players degraded like the BAR-ATH camera (exp-068 truncate_like, same seeds and
+      BAR-ATH visible-player counts; exp-069). Everything else as v7.
 """
 import argparse
 import copy
@@ -59,6 +65,8 @@ POSS_PER_MIN = 3.0
 V5B_TEMP = 0.4  # exp-046: best team temperature on Metrica with `mid` labels; exp-048 on BAR-ATH
 V6_TEMP = 0.6   # exp-055: best team temperature on Metrica RV3 with 0.5*(base+clean_mid) P_ball
 V6_WINDOWS_S = (1, 2, 4, 8)  # exp-055: cap P(dead) rolling windows at 8 s to prevent bridging short live plays
+V7_FREE = ["goalside", "shape", "convergence", "graph_intra", "space"]  # exp-063: the 5 fe_geometry families (DFL order)
+V7_TEMP = 0.6  # exp-063 R_both decoder temperature (= v6's)
 PRIOR_D = 0.352  # Metrica dead share (exp-019)
 D_PARAMS = dict(temp_d=0.3, min_dead_s=4.0, stops_per_min=1.0, mean_dead_s=15.0, bias=-0.5)  # exp-020b
 OUT_MARGIN = 1.0  # m outside the pitch
@@ -73,6 +81,58 @@ def _sigmoid(x):
     return 1 / (1 + np.exp(-x))
 
 
+def _p_dead_v6(tr, play_official):
+    """P(dead) of v6 (exp-055): velocity-NaN mask on off-camera slots and rolling windows capped at 8 s."""
+    team = tr.equipo.astype(np.int8)
+    xy_d = dedupe(mask_no_velocity(tr.metros(tr.xy), tr.velocidad), team)
+    counts = np.isfinite(xy_d[..., 0]).sum(1)[play_official]
+    clf = metrica_dead_model(counts, windows_s=V6_WINDOWS_S)
+    return clf.predict_proba(dead_features(xy_d, team, atd.CAMPO, windows_s=V6_WINDOWS_S).values)[:, 1]
+
+
+def _ball_out(tr):
+    """Ball visibly more than OUT_MARGIN outside the pitch (decoder input)."""
+    bm = tr.metros(tr.balon)
+    L, W = float(atd.CAMPO[0]), float(atd.CAMPO[1])
+    with np.errstate(invalid="ignore"):
+        return (bm[:, 0] < -OUT_MARGIN) | (bm[:, 0] > L + OUT_MARGIN) | (bm[:, 1] < -OUT_MARGIN) | (bm[:, 1] > W + OUT_MARGIN)
+
+
+def _v7_emissions(tr, periods, degrade=False):
+    """P_free_real, P_ball_real (GK-cleaned ball families) and the DFL away prior, on the BAR-ATH rows.
+    degrade=True: DFL training players degraded like the BAR-ATH camera (v7b)."""
+    import gklib
+    import dfl_emissions
+    X_free, names_free = [], []
+    for fam in V7_FREE:
+        z = np.load(os.path.join(featlib.FEAT_DIR, f"{fam}.npz"))
+        X_free.append(z["X"])
+        names_free += [str(x) for x in z["names"]]
+    X_free = np.concatenate(X_free, 1).astype(np.float32)
+    X_ball, names_ball = [], []
+    for fam in BALL:
+        z = np.load(os.path.join(featlib.FEAT_DIR, f"{fam}.npz"))
+        X_ball.append(z["X"])
+        names_ball += [f"{fam}:{str(x)}" for x in z["names"]]
+    X_ball = np.concatenate(X_ball, 1).astype(np.float32)
+    tr_c, changed_gk, gk_stats = gklib.clean_goalkeepers(tr, periods)
+    print("GK cleaning stats (exp-054):", gk_stats)
+    X_ball_cln = gklib.patch_ball_features(tr_c, X_ball, changed_gk).astype(np.float32)
+    return dfl_emissions.real_team_emissions(X_free, names_free, X_ball_cln, names_ball, degrade=degrade)
+
+
+def _build_v7(tr, periods, play_official, degrade=False):
+    """v7 (exp-067) and v7b (exp-069, degrade=True): v6's pieces except the team emissions, which come from the DFL
+    provider labels."""
+    p_free, p_ball, prior = _v7_emissions(tr, periods, degrade)
+    print(f"v7 away prior (DFL, alive frames) {prior:.4f}")
+    p_vis = _sigmoid(_logit(p_ball) + _logit(p_free) - _logit(np.float64(prior)))
+    p_dead = _p_dead_v6(tr, play_official)
+    print(f"P(dead) mean over play frames {p_dead[featlib.play_mask(tr.n_frames)].mean():.3f}")
+    return dict(bv=tr.balon_visible, periods=periods, p_free=p_free, p_vis=p_vis, p_dead=p_dead,
+                ball_out=_ball_out(tr), prior=prior, temp=V7_TEMP)
+
+
 def build(variant="v4", temp=None):
     """Everything the decoder needs, derived from the data (steps 1-5). Returns a dict."""
     # 1) periods from the data
@@ -85,6 +145,8 @@ def build(variant="v4", temp=None):
     # the shared exploration code reads these module globals: point them at the detected periods
     featlib.PLAY = periods
     featlib.HALVES = periods
+    if variant in ("v7", "v7b"):
+        return _build_v7(tr, periods, play_official, degrade=(variant == "v7b"))
 
     from hmmlib import Ctx  # imported after the patch so labels() and attack_sign() use it
     ctx = Ctx()
@@ -147,20 +209,14 @@ def build(variant="v4", temp=None):
     play = featlib.play_mask(tr.n_frames)
     team = tr.equipo.astype(np.int8)
     if variant == "v6":
-        xy_d = dedupe(mask_no_velocity(tr.metros(tr.xy), tr.velocidad), team)
-        counts = np.isfinite(xy_d[..., 0]).sum(1)[play_official]
-        clf = metrica_dead_model(counts, windows_s=V6_WINDOWS_S)
-        p_dead = clf.predict_proba(dead_features(xy_d, team, atd.CAMPO, windows_s=V6_WINDOWS_S).values)[:, 1]
+        p_dead = _p_dead_v6(tr, play_official)
     else:
         counts = np.isfinite(tr.xy[..., 0]).sum(1)[play]
         clf = metrica_dead_model(counts)
         p_dead = clf.predict_proba(dead_features(dedupe(tr.metros(tr.xy), team), team, atd.CAMPO).values)[:, 1]
     print(f"P(dead) mean over play frames {p_dead[play].mean():.3f}")
 
-    bm = tr.metros(tr.balon)
-    L, W = float(atd.CAMPO[0]), float(atd.CAMPO[1])
-    with np.errstate(invalid="ignore"):
-        ball_out = (bm[:, 0] < -OUT_MARGIN) | (bm[:, 0] > L + OUT_MARGIN) | (bm[:, 1] < -OUT_MARGIN) | (bm[:, 1] > W + OUT_MARGIN)
+    ball_out = _ball_out(tr)
     return dict(tr=tr, ctx=ctx, periods=periods, p_both=p_both, p_free=p_free, p_ball=p_ball, p_vis=p_vis, temp=temp,
                 p_dead=p_dead, ball_out=ball_out, prior=ctx.prior)
 
@@ -186,12 +242,12 @@ def decode(m, vis):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--variant", choices=("v4", "v3", "v5", "v5b", "v6"), default="v4")
+    ap.add_argument("--variant", choices=("v4", "v3", "v5", "v5b", "v6", "v7", "v7b"), default="v4")
     ap.add_argument("--name", default=None, help="default: submission_<variant>")
     args = ap.parse_args()
     args.name = args.name or f"submission_{args.variant}"
     m = build(args.variant)
-    pred = decode(m, m["ctx"].bv)
+    pred = decode(m, m["bv"] if "bv" in m else m["ctx"].bv)
 
     out_dir = os.path.join(ROOT, "out", "submission")
     os.makedirs(out_dir, exist_ok=True)
