@@ -38,7 +38,7 @@ from hmm3 import dead_only, episode_scores  # noqa: E402
 from metrica_lib import PITCH as M_PITCH, load_game  # noqa: E402
 from dfl_v6 import PITCH as D_PITCH, to_top_left  # noqa: E402
 
-COUNTS = r"C:\mtah-data\cache\barath_counts_v6.npy"
+COUNTS = r"C:\mtah-data\cache\barath_counts_blocks.npy"  # bloques oficiales (antes barath_counts_v6.npy, con 113.742; exp-092)
 W = ms.V6_WINDOWS_S
 STEP = 5
 T0 = time.time()

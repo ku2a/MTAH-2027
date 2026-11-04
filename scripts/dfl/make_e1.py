@@ -37,9 +37,30 @@ from dfl_v6 import PITCH, degraded_game, to_top_left  # noqa: E402
 from metrica_lib import PITCH as M_PITCH, load_game  # noqa: E402
 from mtah_2027 import atd  # noqa: E402
 
-FEAT_DIR = os.path.join(dfllib.CACHE, "feat_v2")
+FEAT_DIR = os.path.join(dfllib.CACHE, "feat_v2")  # features de entrenamiento de la DFL (lo cambia use_feat_dir)
 # Elegido por dfl_e1_judge.py (03/11) solo con datos externos: ventanas 8 s, porteros limpios, T 0,4.
-CONFIG = dict(name="e1_v2", t_ctrl=1.0, windows=ms.V6_WINDOWS_S, gk_clean=True, temp=0.4, metrica=False)
+CONFIG_V2 = dict(name="e1_v2", t_ctrl=1.0, windows=ms.V6_WINDOWS_S, gk_clean=True, temp=0.4, metrica=False,
+                 counts=r"C:\mtah-data\cache\barath_counts_v6.npy", feat="feat_v2")
+# e1_v3 (04/11, exp-085): igual que e1_v2, pero los recuentos de jugadores visibles de BAR-ATH (abandono tipo cámara
+# del entrenamiento de D) salen de los bloques oficiales y no de la constante 113.742 (barath_counts.py).
+CONFIG_V3 = dict(CONFIG_V2, name="e1_v3", counts=r"C:\mtah-data\cache\barath_counts_blocks.npy", d_params=None)
+# e1_v4 (04/11, exp-086): e1_v3 con los parámetros del D en el decodificador reajustados en la DFL l3s0 y confirmados en
+# Metrica (dfl_dparams_judge.py). Solo cambia la decodificación final (el modelo de huecos sigue con los D_PARAMS v6).
+CONFIG_V4 = dict(CONFIG_V3, name="e1_v4",
+                 d_params=dict(temp_d=0.2, min_dead_s=4.0, stops_per_min=0.5, mean_dead_s=15.0, bias=0.0), ctx=False)
+# e1_v5 (04/11, exp-087): e1_v4 con contexto temporal en P_free: sus features más f(t+2 s)-f(t) y f(t)-f(t-2 s)
+# dentro de cada parte (dfl_ctx_judge.py). P_ball no cambia.
+CONFIG_V5 = dict(CONFIG_V4, name="e1_v5", ctx=True)
+# e1_v6 (04/11, exp-092): e1_v5 sin ningún resto de la constante 113.742. El modelo de huecos de BAR-ATH (con el que se
+# degrada la DFL de entrenamiento) toma el estado D de un modelo entrenado con los recuentos de los bloques oficiales,
+# y las features de entrenamiento de la DFL se rehacen con él (feat_v3). Lo demás, igual que e1_v5.
+CONFIG = dict(CONFIG_V5, name="e1_v6", feat="feat_v3")
+
+
+def use_feat_dir(cfg):
+    """Carpeta de las features de entrenamiento de la DFL de la configuración (feat_v2 hasta e1_v5, feat_v3 en e1_v6)."""
+    global FEAT_DIR
+    FEAT_DIR = os.path.join(dfllib.CACHE, cfg.get("feat", "feat_v2"))
 
 
 def feat_path(mid):
@@ -67,12 +88,12 @@ def load_train(mid):
     return z["Xf"], z["Xb"], [str(x) for x in z["nf"]], [str(x) for x in z["nb"]], z["vis"]
 
 
-def dead_train_sets(windows):
+def dead_train_sets(windows, counts_path=dfl_dead.COUNTS):
     """Conjuntos de entrenamiento de D (Metrica 3 + DFL 7) con las ventanas dadas, como dfl_dead.train_set."""
     old = dfl_dead.W
     dfl_dead.W = windows
     try:
-        counts = np.load(dfl_dead.COUNTS)
+        counts = np.load(counts_path)
         met = {gid: dfl_dead.train_set(g.xy, g.team, M_PITCH, g.dead, g.period > 0, counts, gid)
                for gid, g in ((gid, load_game(gid)) for gid in (1, 2, 3))}
         dfl = {}
@@ -119,6 +140,29 @@ def team_probs(md, Xf, Xb):
 
 
 def main(cfg=CONFIG):
+    m = build_inputs(cfg)
+    pred = decode_cfg(m, m["bv"])
+    base.write(cfg["name"], pred)
+    play = featlib.play_mask(len(pred))
+    print(f"{cfg}: D en lo puntuado {np.mean(pred[play] == 2):.1%}")
+    return pred
+
+
+def decode_cfg(m, vis):
+    """Decodifica las entradas de build_inputs con la máscara de balón visible `vis` (la real o una de la guarda)."""
+    old, old_dp = ms.PRIOR_D, ms.D_PARAMS
+    ms.PRIOR_D = m["prior_d"]
+    if m.get("d_params"):
+        ms.D_PARAMS = dict(m["d_params"])
+    try:
+        return ms.decode(m, vis)
+    finally:
+        ms.PRIOR_D, ms.D_PARAMS = old, old_dp
+
+
+def build_inputs(cfg):
+    """Todo lo que necesita el decodificador para la configuración cfg (BAR-ATH)."""
+    use_feat_dir(cfg)
     halves = [tuple(h) for h in featlib.HALVES]  # bloques puntuados oficiales
     featlib.PLAY = halves
     tr = featlib.load_tracking()
@@ -133,7 +177,7 @@ def main(cfg=CONFIG):
     xy_d = dedupe(mask_no_velocity(tr.metros(tr.xy), tr.velocidad), team)
     Xd = dead_features(xy_d, team, atd.CAMPO, windows_s=cfg["windows"]).values
     del xy_d
-    met, dfl = dead_train_sets(cfg["windows"])
+    met, dfl = dead_train_sets(cfg["windows"], cfg["counts"])
     clf, prior_d = dfl_dead.fit(list(met.values()) + list(dfl.values()))
     p_dead = clf.predict_proba(Xd)[:, 1]
     del Xd
@@ -143,19 +187,16 @@ def main(cfg=CONFIG):
     extra = metrica_training(cfg["t_ctrl"]) if cfg["metrica"] else ()
     md = fit_team(*team_training(mids, cfg["t_ctrl"], extra))
     pv, pf, prior = team_probs(md, X_free, X_ball)
+    if cfg.get("ctx"):
+        import ctxlib as ctx  # P_free con contexto temporal (exp-087), mismas filas y etiqueta
+        assert cfg["t_ctrl"] == 1.0 and not cfg["metrica"]
+        pb = np.mean([c.predict_proba(X_ball)[:, 1] for c in md["pb"]], 0)
+        pf = ctx.predict(ctx.fit_pf(mids), ctx.context(X_free, ctx.seg_ids(len(X_free), halves)))
+        pv = product(pb, pf, prior)
     del X_free, X_ball
 
-    m = dict(p_vis=pv, p_free=pf, prior=prior, p_dead=p_dead, ball_out=ball_out, temp=cfg["temp"], periods=halves)
-    old = ms.PRIOR_D
-    ms.PRIOR_D = prior_d
-    try:
-        pred = ms.decode(m, bv)
-    finally:
-        ms.PRIOR_D = old
-    base.write(cfg["name"], pred)
-    play = featlib.play_mask(len(pred))
-    print(f"{cfg}: D en lo puntuado {np.mean(pred[play] == 2):.1%}")
-    return pred
+    return dict(p_vis=pv, p_free=pf, prior=prior, p_dead=p_dead, ball_out=ball_out, temp=cfg["temp"], periods=halves,
+                prior_d=prior_d, d_params=cfg.get("d_params"), bv=bv)
 
 
 def raw_features():
@@ -189,6 +230,9 @@ def metrica_training(t_ctrl, gids=(1, 2, 3)):
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "build":
+        use_feat_dir(CONFIG)  # features con el modelo de huecos actual (barath_gap_model.json)
         build(sys.argv[2])
+    elif len(sys.argv) > 1 and sys.argv[1] in ("v2", "v3", "v4", "v5"):
+        main({"v2": CONFIG_V2, "v3": CONFIG_V3, "v4": CONFIG_V4, "v5": CONFIG_V5}[sys.argv[1]])  # versiones anteriores
     else:
         main()

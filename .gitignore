@@ -138,3 +138,9 @@ CLAUDE.md
 AGENTS.md
 docs/
 scripts/dfl/barath_gap_model.json
+# Notas de trabajo y salidas locales de scripts/dfl: van al repo privado de notas (mtah-docs), no al entregable.
+# Solo se versiona el README con los comandos de regeneración.
+scripts/dfl/*.md
+!scripts/dfl/README.md
+scripts/dfl/*.json
+scripts/dfl/resultados/

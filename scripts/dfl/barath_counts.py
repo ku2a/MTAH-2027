@@ -15,11 +15,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OFFICIAL = os.path.join(os.path.dirname(HERE), "more-than-a-hack-2027")
 sys.path.insert(0, OFFICIAL)
 sys.path.insert(0, os.path.join(OFFICIAL, "starter"))
-from games import GAME, require, source_frames  # noqa: E402
+from games import GAME, half_video_blocks, require, source_frames  # noqa: E402
 from baseline import team_of_each_track  # noqa: E402
 
-PLAY = [(11185, 90652), (113742, 190198)]  # mismas partes jugadas que featlib.PLAY de Pablo
-OUT = r"C:\mtah-data\cache\barath_counts_v6.npy"
+# Bloques puntuados oficiales (games.half_video_blocks, fin incluido -> intervalo semiabierto). Antes (hasta el
+# 04/11) llevaba la 2ª parte desde 113.742, una constante ligada a un frame del partido (RULES.md); el fichero
+# antiguo, barath_counts_v6.npy, se conserva solo para reproducir e1_v2 (exp-085).
+PLAY = [(a, b + 1) for _, a, b in half_video_blocks(GAME)]
+OUT = r"C:\mtah-data\cache\barath_counts_blocks.npy"
 
 
 def main():
