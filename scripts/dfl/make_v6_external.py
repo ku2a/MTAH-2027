@@ -33,7 +33,7 @@ from dfl_v6 import PRED_DIR  # noqa: E402
 from dfl_teacher import SEEDS, STEP, STYLES, fit_external, load_features, mix, product  # noqa: E402
 
 FREE5 = ["goalside", "shape", "convergence", "graph_intra", "space"]
-PD_CACHE = r"C:\mtah-data\cache\v6_pdeadMD_blocks.npz"  # recuentos de los bloques oficiales (exp-092)
+PD_CACHE = os.path.join(dfllib.DATA, "cache", "v6_pdeadMD_blocks.npz")  # recuentos de los bloques oficiales (exp-092)
 
 
 def aligned(X, names, wanted):

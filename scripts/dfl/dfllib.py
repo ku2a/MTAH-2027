@@ -19,7 +19,51 @@ OFFICIAL = os.path.join(os.path.dirname(HERE), "more-than-a-hack-2027")
 sys.path.insert(0, os.path.join(OFFICIAL, "evaluation"))
 import possession_metrics as pm  # noqa: E402
 
-CACHE = r"C:\mtah-data\cache\idsse"
+# Datos del reto y cachés: siempre bajo MTAH_DATA_DIR (nunca rutas escritas a mano ni dentro del repo).
+DATA = os.environ["MTAH_DATA_DIR"]
+CACHE = os.path.join(DATA, "cache", "idsse")
+GAP_MODEL = os.path.join(DATA, "cache", "barath_gap_model.json")  # derivado de BAR-ATH: fuera del repo
+COUNTS_BLOCKS = os.path.join(DATA, "cache", "barath_counts_blocks.npy")  # barath_counts.py
+
+
+def official_halves():
+    """Bloques puntuados oficiales de BAR-ATH como intervalos semiabiertos [(a, b), ...].
+
+    Salen de games.half_video_blocks del clon oficial (norma: nada de frames escritos a mano). games.py se carga
+    por su ruta para no depender de sys.path.
+    """
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("games_oficial", os.path.join(OFFICIAL, "games.py"))
+    games = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(games)
+    return [(int(a), int(b) + 1) for _, a, b in games.half_video_blocks(games.GAME)]
+def forbid_public_truth():
+    """Bloquea la verdad pública en el camino de la entrega: cualquier intento de leerla hace fallar el script.
+
+    En el código de la rama kura-eda solo la cargan common.gt_codes (vía featlib.labels, para informes) y
+    possession_metrics.read_label_csv. Se sustituyen por funciones que fallan (las del evaluador siguen leyendo
+    predicciones). Requiere las rutas de la copia de Pablo (common, featlib).
+    """
+    import common
+    import featlib
+
+    def _no(*args, **kwargs):
+        raise RuntimeError("el camino de la entrega ha intentado leer la verdad pública")
+
+    common.gt_codes = featlib.gt_codes = _no
+    read = pm.read_label_csv
+
+    def _read(path, *args, **kwargs):
+        name = os.path.basename(str(path)).lower()
+        if "gt" in name.split("_") or "possession_gt" in name:
+            _no()
+        return read(path, *args, **kwargs)
+
+    pm.read_label_csv = _read
+    if getattr(common, "pm", None) is not None and common.pm is not pm:
+        common.pm.read_label_csv = _read
+
+
 HOME, AWAY, NOBODY = 0, 1, -1
 LENGTH, WIDTH = 105.0, 68.0
 
@@ -110,7 +154,7 @@ def official_style(gt, ball, players, team, t_ctrl_s, mid=True, max_flight_s=4.0
 # -- degradación tipo BAR-ATH ------------------------------------------------------------------
 
 def load_gap_model():
-    with open(os.path.join(HERE, "barath_gap_model.json")) as f:
+    with open(GAP_MODEL) as f:
         return json.load(f)
 
 

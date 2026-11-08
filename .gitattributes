@@ -1,0 +1,2 @@
+# Los scripts de shell deben tener LF también al clonar en Windows (sh falla con CRLF)
+*.sh text eol=lf

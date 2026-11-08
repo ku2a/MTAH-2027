@@ -22,11 +22,12 @@ import make_v6_external as ext  # noqa: E402  (añade las rutas de la v6)
 
 import numpy as np  # noqa: E402
 
+import dfllib  # noqa: E402
 import featlib  # noqa: E402
 import make_submission as ms  # noqa: E402
 from hmm3 import dead_only  # noqa: E402
 
-OUT = os.path.join(HERE, "barath_gap_model.json")
+OUT = dfllib.GAP_MODEL  # en MTAH_DATA_DIR/cache: es un derivado de BAR-ATH
 OLD_PROXY = os.path.join(os.path.dirname(HERE), "more-than-a-hack-2027", "evaluation", "results", "hmm_baseline_w0.2.csv")
 
 
@@ -44,7 +45,8 @@ def gap_stats(seen, state_dead, graded):
 
 
 def main(old=False):
-    halves = featlib.HALVES  # bloques puntuados oficiales (games.half_video_blocks)
+    dfllib.forbid_public_truth()  # la verdad pública no se carga: si algo lo intenta, falla
+    halves = dfllib.official_halves()  # bloques puntuados oficiales (games.half_video_blocks)
     tr = featlib.load_tracking()
     seen = tr.balon_visible
     graded = np.zeros(len(seen), bool)

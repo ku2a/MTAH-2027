@@ -11,7 +11,7 @@ y mismo decodificador; el prior de D es la proporción de D del conjunto de entr
 PRIOR_D lo es para Metrica.
 
 1. make_submission.build("v6") de Pablo (sin modificar). Se guardan sus entradas al decodificador en
-   C:\\mtah-data\\cache\\v6_build.npz para no repetirlo (~30 min).
+   MTAH_DATA_DIR\\cache\\v6_build.npz para no repetirlo (~30 min).
 2. P(muerto) M+D sobre las mismas features de BAR-ATH que usa la v6.
 3. Decodificación igual que make_submission.decode y escritura con '\\n' (mismos bytes en cualquier SO).
 Salidas: evaluation/results/v6_deadMD.csv del clon oficial (y v6_rebuild.csv como control: debe ser
@@ -36,7 +36,7 @@ from deadlib import dead_features, dedupe, mask_no_velocity  # noqa: E402
 from mtah_2027 import atd  # noqa: E402
 import dfl_dead  # noqa: E402
 
-BUILD = r"C:\mtah-data\cache\v6_build.npz"
+BUILD = os.path.join(dfllib.DATA, "cache", "v6_build.npz")
 RESULTS = os.path.join(os.path.dirname(HERE), "more-than-a-hack-2027", "evaluation", "results")
 LABELS = np.array(list("HADX"))
 

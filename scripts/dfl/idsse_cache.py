@@ -2,7 +2,7 @@
 
     .venv\Scripts\python.exe idsse_cache.py            # todos los partidos descargados
 
-Entrada: C:\\mtah-data\\external\\idsse\\ (download_idsse.sh). Salida: C:\\mtah-data\\cache\\idsse\\<id>.npz
+Entrada: MTAH_DATA_DIR\\external\\idsse\\ (download_idsse.sh). Salida: MTAH_DATA_DIR\\cache\\idsse\\<id>.npz
 con, por parte h in {1, 2}: ball_h (n, 3) x/y/z en m con origen en el centro, poss_h (n,) 1 local /
 2 visitante / 0 sin dato, status_h (n,) 1 vivo / 0 muerto, players_h (n, P, 2) con NaN fuera del
 campo, y team (P,) 0 local / 1 visitante. Árbitros fuera. 25 fps.
@@ -14,8 +14,8 @@ import re
 import numpy as np
 from lxml import etree
 
-SRC = r"C:\mtah-data\external\idsse"
-OUT = r"C:\mtah-data\cache\idsse"
+SRC = os.path.join(os.environ["MTAH_DATA_DIR"], "external", "idsse")
+OUT = os.path.join(os.environ["MTAH_DATA_DIR"], "cache", "idsse")
 HALVES = {"firstHalf": 1, "secondHalf": 2}
 
 

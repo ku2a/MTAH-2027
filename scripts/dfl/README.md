@@ -1,60 +1,105 @@
 # E1: posesión con modelos entrenados solo con datos externos
 
 `make_e1.py` genera el CSV de BAR-ATH sin entrenar ni ajustar nada con el partido dado (correo de la organización del
-03/11): los modelos de equipo y de balón parado se entrenan con 7 partidos de la DFL y 3 de Metrica, y todos los
-parámetros se eligieron solo en esos datos, con criterios fijados antes de ver resultados. No se usan la verdad
+03/11). Los modelos de equipo y de balón parado se entrenan con 7 partidos de la DFL y 3 de Metrica. Todos los
+parámetros se eligieron solo con esos datos, con criterios fijados antes de ver los resultados. No se usan la verdad
 pública, el pitido ni el vídeo, ni constantes ligadas a frames del partido: las partes son los bloques oficiales
-(`games.half_video_blocks`).
+(`games.half_video_blocks`). La verdad pública, además, queda bloqueada en tiempo de ejecución
+(`dfllib.forbid_public_truth`): si algo intentara leerla, el script fallaría.
 
-Versión actual: **`e1_v6`** (`python make_e1.py`). Las configuraciones anteriores (`v2` … `v5`) se conservan en el
-código solo como historial: dependían de recuentos calculados con una constante de frame y no se regeneran desde aquí.
+Versión de la entrega: **`e1_v6`**. Las configuraciones anteriores (`v2` … `v5`) se conservan en el código solo como
+historial y no se regeneran desde aquí.
 
 ## Qué hace
 
-1. **DFL degradada como BAR-ATH**: huecos del balón con las tasas medidas en BAR-ATH (vivo / parado, sin verdad),
-   jugadores perdidos (~7 %, episodios de ~4 s) y ruido de 0,3 m en el balón. Sobre ella, las mismas features que en
-   BAR-ATH: 166 sin balón (forma de los equipos) y 54 con balón.
-2. **Etiqueta de entrenamiento**: la posesión de la DFL (último toque) convertida a la definición del reto: un tramo
-   rival de menos de 1 s es un toque sin control, y el cambio se pone a mitad del vuelo del pase.
-3. **Modelos de equipo** (HistGradientBoosting, 3 semillas): P_ball con las features de balón y P_free con las de sin
-   balón más su cambio en ±2 s (`ctxlib.py`); producto de expertos con el balón visible, P_free sin él.
-4. **Balón parado**: GBM sin balón entrenado con Metrica + DFL (`dfl_dead.py`), con jugadores ocultos como la cámara.
-5. **Decodificación**: HMM conjunto H/A/D por parte (`hmm3.viterbi3` de `scripts/explore/`), con duración mínima de
-   los parones; T 0,4 para el equipo y `temp_d` 0,2, `bias` 0 para el balón parado.
+1. **DFL degradada como BAR-ATH.** Se le quitan trozos del balón con las tasas de huecos medidas en BAR-ATH (vivo /
+   parado, sin verdad), se pierden jugadores (~7 %, episodios de ~4 s) y se añade un ruido de 0,3 m al balón. Sobre
+   ella se calculan las mismas features que en BAR-ATH: 166 sin balón (forma de los equipos) y 54 con balón.
+2. **Etiqueta de entrenamiento.** La posesión de la DFL es de último toque. Se convierte a la definición del reto: un
+   tramo rival de menos de 1 s es un toque sin control, y el cambio de equipo se pone a mitad del vuelo del pase.
+3. **Modelos de equipo** (HistGradientBoosting, 3 semillas). P_ball usa las features con balón. P_free usa las de sin
+   balón más su cambio en ±2 s (`ctxlib.py`). Con el balón visible se combinan en un producto de expertos; sin él se
+   usa solo P_free.
+4. **Balón parado.** Un GBM sin balón entrenado con Metrica + DFL (`dfl_dead.py`), con jugadores ocultos como los
+   oculta la cámara.
+5. **Decodificación.** HMM conjunto H/A/D por parte (`hmm3.viterbi3` de `scripts/explore/`), con una duración mínima
+   de los parones. Temperatura 0,4 para el equipo; para el balón parado, `temp_d` 0,2 y `bias` 0.
 
 ## Datos externos
 
-- DFL / IDSSE: Bassek, Rein, Weber y Memmert (2025), *Scientific Data*, doi:10.1038/s41597-025-04505-y,
-  licencia CC-BY 4.0 (mirror `huggingface.co/datasets/pysport/idsse-data`). 7 partidos de la Bundesliga, posesión y
-  balón vivo / parado por frame del proveedor.
-- Metrica Sports sample data (3 partidos, eventos etiquetados por Metrica), con `scripts/download_metrica.py`.
+- **DFL / IDSSE:** Bassek, Rein, Weber y Memmert (2025), *Scientific Data*, doi:10.1038/s41597-025-04505-y, licencia
+  CC-BY 4.0 (mirror `huggingface.co/datasets/pysport/idsse-data`). 7 partidos de la Bundesliga, con la posesión y el
+  balón vivo / parado por frame que da el proveedor.
+- **Metrica Sports sample data:** 3 partidos con eventos etiquetados por Metrica, descargados con
+  `scripts/download_metrica.py` de la rama `kura-eda`.
+- `external_sha256.txt` guarda el sha256 de los 30 ficheros. `verify_external.py` lo comprueba antes de empezar.
 
-## Estructura que suponen
+## Preparación (una vez)
+
+Hacen falta Git, Git Bash (en Windows) y [uv](https://docs.astral.sh/uv/). Estructura, en una carpeta cualquiera:
 
 ```
-C:\hack-lamasia\
-  more-than-a-hack-2027\   clon del repo oficial (games.py, evaluador, .venv con numpy/pandas)
-  pablo_v6\                rama kura-eda exportada con git archive + uv sync (featlib, deadlib, hmm3, features)
-  dfl\                     estos scripts + .venv propio (Python 3.11: kloppy, lxml, numpy, pandas)
-MTAH_DATA_DIR\             datos del reto (nunca en el repo); external\idsse\ y cache\ para la DFL
+<raíz>\
+  more-than-a-hack-2027\           git clone https://github.com/metrica-sports/more-than-a-hack-2027
+  pablo_v6\                        git archive 524becb de este repo (rama kura-eda) + uv sync --frozen
+    docs\more-than-a-hack-2027\    otro clon del repo oficial (lo usa scripts/explore/common.py)
+    data\external\metrica\         uv run python scripts/download_metrica.py
+  dfl\                             estos scripts
+    .venv-idsse\                   uv venv --python 3.11 .venv-idsse
+                                   uv pip install --python .venv-idsse -r requirements-idsse.txt
+MTAH_DATA_DIR\                     datos del reto (tactical\) y de la DFL (external\idsse\: sh dfl/download_idsse.sh)
 ```
+
+```
+git -C <este repo> archive 524becb | tar -x -C <raíz>/pablo_v6
+cd <raíz>/pablo_v6 && uv sync --frozen
+```
+
+El commit `524becb` ("Write submission CSV with LF line endings on every OS", 29/10) es el código de Pablo que se usa,
+sin modificar: features (`fe_geometry`, `fb_ball`), limpieza de porteros (`gklib`), modelo de D (`deadlib`) y
+decodificador (`hmm3`, `make_submission.decode`). Versiones que fija su `uv.lock`: Python 3.12.0, numpy 2.5.4,
+scikit-learn 1.9.1, pandas 3.1.0, scipy 1.18.1.
 
 ## Regenerar `e1_v6.csv`
 
-| paso | comando | entorno |
-|---|---|---|
-| 1 | `sh download_idsse.sh` (2,6 GB de XML de la DFL) | — |
-| 2 | `python idsse_cache.py` (XML → `.npz`) | `.venv` de dfl |
-| 3 | `uv run python scripts/download_metrica.py` | `pablo_v6\` |
-| 4 | features de BAR-ATH de `featlib.FEAT_DIR` (`scripts/explore/fe_geometry.py` y `fb_ball.py`; no entrenan nada) | `pablo_v6\` |
-| 5 | `python barath_counts.py` (jugadores visibles por frame de BAR-ATH en los bloques oficiales) | `.venv` del clon oficial |
-| 6 | `python barath_gap_model.py` (tasas de huecos del balón de BAR-ATH; el estado de balón parado sale del modelo externo) | `.venv` de pablo_v6, desde `pablo_v6\`, `OMP_NUM_THREADS=4` |
-| 7 | `python make_e1.py build <partido>` para cada uno de los 7 partidos de la DFL (~16 min cada uno) | como el paso 6 |
-| 8 | `python make_e1.py` → `evaluation/results/e1_v6.csv` del clon oficial (~15 min) | como el paso 6 |
+Con un solo comando, desde `<raíz>` en Git Bash:
 
-Resultado esperado (comprobado con 4 y 8 hilos en la misma máquina): sha256
-`5d998a7371dd4c8b1178a45aa4e3cb8b235973b64af14462304a59d091afde2d`. Falta probarlo en una copia limpia.
+```
+export MTAH_DATA_DIR=<ruta a los datos>
+sh dfl/regenerar_e1.sh
+```
 
-Los scripts que leen datos del partido solo imprimen cifras agregadas. `barath_gap_model.json`, las cachés y los CSV
-son derivados de los datos del reto: no se suben. La validación (jueces DFL y Metrica, guarda RV2) está en el repo
-privado de notas del equipo.
+| paso | script | qué hace | lee BAR-ATH |
+|---|---|---|---|
+| 1 | `verify_external.py` | sha256 de los datos externos | no |
+| 2 | `idsse_cache.py` | XML de la DFL → `.npz` | no |
+| 3 | `barath_counts.py` | jugadores visibles por frame (para ocultar jugadores en el entrenamiento de D) | sí, sin verdad |
+| 4 | `barath_features.py` | features de BAR-ATH; ni etiquetas ni entrenamiento | sí |
+| 5 | `barath_gap_model.py` | 6 tasas de huecos del balón; el estado D sale del modelo externo | sí, sin verdad |
+| 6 | `make_e1.py build <partido>` ×7 | features de entrenamiento de la DFL degradada | no |
+| 7 | `make_e1.py` | entrena con la DFL y Metrica, predice BAR-ATH y escribe el CSV | sí |
+
+El CSV sale en `more-than-a-hack-2027/evaluation/results/e1_v6.csv`, con saltos de línea `\n`. Lo derivado se guarda
+en `MTAH_DATA_DIR/cache/` y en `pablo_v6/out/`; nada se escribe dentro de un repo. Los pasos que leen BAR-ATH solo
+imprimen cifras agregadas.
+
+**Resultado esperado:** sha256 `d6f89df72217ec3ec4e72615c3a04f7d3b24321276bf099e1b94c8e0408c64b6`. Se comprobó el
+08/11/2026 en una copia limpia: carpetas nuevas, sin ninguna caché previa, con entornos creados desde `uv.lock` y
+`requirements-idsse.txt`. Ese mismo sha sale con 4 y con 8 hilos. Además, todos los intermedios (features de BAR-ATH, npz de
+la DFL, recuentos y modelo de huecos) salieron idénticos a los originales. Tiempo: 1 h 20 min en un portátil (paso 4,
+15 min; paso 6, 36 min; paso 7, 13 min).
+
+## Qué se usa de BAR-ATH y por qué (para el documento técnico)
+
+- **Entradas del modelo:** tracking, visibilidad del balón, balón fuera del campo y las features calculadas a partir
+  de ellos.
+- **Estadísticas sin verdad, para degradar la DFL de entrenamiento:** las tasas de huecos del balón (paso 5) y los
+  jugadores visibles por frame (paso 3). La duplicación de jugadores de la degradación tipo cámara del juez, que no
+  forma parte de la entrega, también sale de BAR-ATH. Es la "zona gris" consultada a la organización: no se usa
+  ninguna etiqueta, ni verdadera ni pseudo-etiqueta.
+- **Nada de BAR-ATH se usa para entrenar, ajustar ni elegir.** Los modelos se entrenan con la DFL y Metrica, y las
+  decisiones (ventanas de D, limpieza de porteros, temperatura, parámetros de D, contexto temporal) se tomaron con los
+  jueces externos.
+
+La validación (jueces DFL y Metrica, guarda RV2 y regla de ruido entre semillas) está en el repo privado de notas
+del equipo.

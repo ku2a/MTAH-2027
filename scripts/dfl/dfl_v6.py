@@ -4,7 +4,7 @@
     set OMP_NUM_THREADS=4
     .venv\\Scripts\\python.exe ..\\dfl\\dfl_v6.py [--seed 0] [--matches J03WMX ...]
 
-Usa el código de la rama kura-eda (commit bd6a6e4, exportado en C:\\hack-lamasia\\pablo_v6) sin
+Usa el código de la rama kura-eda (commit 524becb, exportado en C:\\hack-lamasia\\pablo_v6) sin
 modificarlo, igual que su validación en Metrica (exp-026 / exp-055):
   features   5 familias sin balón (fe_geometry) + 5 con balón (fb_ball), sobre el partido degradado
              (el balón solo existe donde la máscara lo deja ver, como en BAR-ATH). Las familias
@@ -18,7 +18,7 @@ modificarlo, igual que su validación en Metrica (exp-026 / exp-055):
   decodif.   Viterbi conjunto H/A/D de make_submission (D_PARAMS, PRIOR_D, balón fuera que solo
              extiende), temperatura 0,85 (v4) o 0,6 (v6).
   Sin limpieza de porteros: en la DFL no hay cambios de equipo de los porteros.
-Guarda las predicciones en C:\\mtah-data\\cache\\idsse\\pred\\<id>_s<seed>.npz (datos abiertos).
+Guarda las predicciones en MTAH_DATA_DIR\\cache\\idsse\\pred\\<id>_s<seed>.npz (datos abiertos).
 """
 import argparse
 import os
@@ -48,7 +48,7 @@ FPS = 25
 SEEDS = (0, 1, 2)
 PITCH = np.array([105.0, 68.0], np.float32)
 PRED_DIR = os.path.join(dfllib.CACHE, "pred")
-COUNTS = r"C:\mtah-data\cache\barath_counts_v6.npy"
+COUNTS = dfllib.COUNTS_BLOCKS  # bloques oficiales (antes barath_counts_v6.npy, con 113.742; exp-092)
 T0 = time.time()
 
 

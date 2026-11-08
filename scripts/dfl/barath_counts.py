@@ -22,7 +22,7 @@ from baseline import team_of_each_track  # noqa: E402
 # 04/11) llevaba la 2ª parte desde 113.742, una constante ligada a un frame del partido (RULES.md); el fichero
 # antiguo, barath_counts_v6.npy, se conserva solo para reproducir e1_v2 (exp-085).
 PLAY = [(a, b + 1) for _, a, b in half_video_blocks(GAME)]
-OUT = r"C:\mtah-data\cache\barath_counts_blocks.npy"
+OUT = os.path.join(os.environ["MTAH_DATA_DIR"], "cache", "barath_counts_blocks.npy")  # = dfllib.COUNTS_BLOCKS
 
 
 def main():

@@ -144,3 +144,6 @@ scripts/dfl/*.md
 !scripts/dfl/README.md
 scripts/dfl/*.json
 scripts/dfl/resultados/
+
+# entorno de scripts/dfl/idsse_cache.py
+.venv-idsse/

@@ -40,10 +40,10 @@ from mtah_2027 import atd  # noqa: E402
 FEAT_DIR = os.path.join(dfllib.CACHE, "feat_v2")  # features de entrenamiento de la DFL (lo cambia use_feat_dir)
 # Elegido por dfl_e1_judge.py (03/11) solo con datos externos: ventanas 8 s, porteros limpios, T 0,4.
 CONFIG_V2 = dict(name="e1_v2", t_ctrl=1.0, windows=ms.V6_WINDOWS_S, gk_clean=True, temp=0.4, metrica=False,
-                 counts=r"C:\mtah-data\cache\barath_counts_v6.npy", feat="feat_v2")
+                 counts=os.path.join(dfllib.DATA, "cache", "barath_counts_v6.npy"), feat="feat_v2")
 # e1_v3 (04/11, exp-085): igual que e1_v2, pero los recuentos de jugadores visibles de BAR-ATH (abandono tipo cámara
 # del entrenamiento de D) salen de los bloques oficiales y no de la constante 113.742 (barath_counts.py).
-CONFIG_V3 = dict(CONFIG_V2, name="e1_v3", counts=r"C:\mtah-data\cache\barath_counts_blocks.npy", d_params=None)
+CONFIG_V3 = dict(CONFIG_V2, name="e1_v3", counts=dfllib.COUNTS_BLOCKS, d_params=None)
 # e1_v4 (04/11, exp-086): e1_v3 con los parámetros del D en el decodificador reajustados en la DFL l3s0 y confirmados en
 # Metrica (dfl_dparams_judge.py). Solo cambia la decodificación final (el modelo de huecos sigue con los D_PARAMS v6).
 CONFIG_V4 = dict(CONFIG_V3, name="e1_v4",
@@ -140,6 +140,7 @@ def team_probs(md, Xf, Xb):
 
 
 def main(cfg=CONFIG):
+    dfllib.forbid_public_truth()  # la verdad pública no se carga: si algo lo intenta, falla
     m = build_inputs(cfg)
     pred = decode_cfg(m, m["bv"])
     base.write(cfg["name"], pred)
@@ -163,7 +164,7 @@ def decode_cfg(m, vis):
 def build_inputs(cfg):
     """Todo lo que necesita el decodificador para la configuración cfg (BAR-ATH)."""
     use_feat_dir(cfg)
-    halves = [tuple(h) for h in featlib.HALVES]  # bloques puntuados oficiales
+    halves = dfllib.official_halves()  # bloques puntuados oficiales (games.half_video_blocks)
     featlib.PLAY = halves
     tr = featlib.load_tracking()
     bv = tr.balon_visible
@@ -182,7 +183,7 @@ def build_inputs(cfg):
     p_dead = clf.predict_proba(Xd)[:, 1]
     del Xd
 
-    X_free, X_ball = ext.barath_features(tr, halves) if cfg["gk_clean"] else raw_features()
+    X_free, X_ball = barath_features(tr, halves) if cfg["gk_clean"] else raw_features()
     mids = dfllib.match_ids()
     extra = metrica_training(cfg["t_ctrl"]) if cfg["metrica"] else ()
     md = fit_team(*team_training(mids, cfg["t_ctrl"], extra))
@@ -197,6 +198,22 @@ def build_inputs(cfg):
 
     return dict(p_vis=pv, p_free=pf, prior=prior, p_dead=p_dead, ball_out=ball_out, temp=cfg["temp"], periods=halves,
                 prior_d=prior_d, d_params=cfg.get("d_params"), bv=bv)
+
+
+def barath_features(tr, periods):
+    """Features de BAR-ATH con la limpieza de porteros, alineadas por nombre con las de entrenamiento de la DFL.
+
+    Igual que make_v6_external.barath_features, pero toma los nombres de las features de load_train (FEAT_DIR de la
+    configuración) en vez de la caché antigua de dfl_teacher (feat/), que la copia limpia no tiene. Los nombres y el
+    orden son los mismos en las dos (comprobado el 08/11), así que el resultado no cambia.
+    """
+    X_free, nf_bar = featlib.load_families(ext.FREE5)
+    nf_bar = [n.split(":", 1)[1] for n in nf_bar]
+    X_ball, nb_bar = featlib.load_families(ms.BALL)
+    tr_c, changed, _ = gklib.clean_goalkeepers(tr, periods)
+    X_ball = gklib.patch_ball_features(tr_c, X_ball, changed)
+    _, _, nf, nb, _ = load_train(dfllib.match_ids()[0])
+    return ext.aligned(X_free, nf_bar, nf), ext.aligned(X_ball, nb_bar, nb)
 
 
 def raw_features():
@@ -229,6 +246,10 @@ def metrica_training(t_ctrl, gids=(1, 2, 3)):
 
 
 if __name__ == "__main__":
+    # exp-101: ctxlib hace "import make_e1"; ejecutado como script habría dos copias del módulo y ctxlib leería las
+    # features de la carpeta por defecto (feat_v2). Se registra el script como make_e1 para que usen la misma.
+    assert sys.modules.get("make_e1") in (None, sys.modules[__name__]), "make_e1 ya importado por otra vía"
+    sys.modules["make_e1"] = sys.modules[__name__]
     if len(sys.argv) > 1 and sys.argv[1] == "build":
         use_feat_dir(CONFIG)  # features con el modelo de huecos actual (barath_gap_model.json)
         build(sys.argv[2])
