@@ -56,9 +56,12 @@ def train_rows(mids):
     return Xs, ys
 
 
-def fit_pf(mids):
+def fit_pf(mids, ws=None):
+    """ws (opcional, e1_v7): pesos por fila de cada partido, de make_e1.spell_weights (mismas filas)."""
     Xs, ys = train_rows(mids)
-    return [fit_external(Xs, ys, s) for s in SEEDS]
+    if ws is not None:
+        assert [len(w) for w in ws] == [len(y) for y in ys], "pesos y filas distintos"
+    return [fit_external(Xs, ys, s, ws) for s in SEEDS]
 
 
 def predict(models, X):

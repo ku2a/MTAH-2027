@@ -7,8 +7,8 @@ pública, el pitido ni el vídeo, ni constantes ligadas a frames del partido: la
 (`games.half_video_blocks`). La verdad pública, además, queda bloqueada en tiempo de ejecución
 (`dfllib.forbid_public_truth`): si algo intentara leerla, el script fallaría.
 
-Versión de la entrega: **`e1_v6`**. Las configuraciones anteriores (`v2` … `v5`) se conservan en el código solo como
-historial y no se regeneran desde aquí.
+Versión de la entrega: **`e1_v7`**. Las configuraciones anteriores (`v2` … `v6`) se conservan en el código solo como
+historial; `make_e1.py v6` regenera la anterior (sha256 `d6f89df7…`, comprobado el 09/11 con el código actual).
 
 ## Qué hace
 
@@ -19,11 +19,14 @@ historial y no se regeneran desde aquí.
    tramo rival de menos de 1 s es un toque sin control, y el cambio de equipo se pone a mitad del vuelo del pase.
 3. **Modelos de equipo** (HistGradientBoosting, 3 semillas). P_ball usa las features con balón. P_free usa las de sin
    balón más su cambio en ±2 s (`ctxlib.py`). Con el balón visible se combinan en un producto de expertos; sin él se
-   usa solo P_free.
+   usa solo P_free. Cada fila de entrenamiento pesa 1 / max(duración de su posesión, 2 s), con los pesos normalizados a
+   media 1 y el prior ponderado igual (`make_e1.spell_weights`): así cada posesión cuenta casi lo mismo, sea corta o
+   larga, y las cortas, que son las que más se pierden, no quedan ahogadas por las largas.
 4. **Balón parado.** Un GBM sin balón entrenado con Metrica + DFL (`dfl_dead.py`), con jugadores ocultos como los
    oculta la cámara.
 5. **Decodificación.** HMM conjunto H/A/D por parte (`hmm3.viterbi3` de `scripts/explore/`), con una duración mínima
-   de los parones. Temperatura 0,4 para el equipo; para el balón parado, `temp_d` 0,2 y `bias` 0.
+   de los parones. Temperatura 0,2347 para el equipo: la que da en la DFL el mismo total de posesiones que el modelo
+   sin pesos con 0,4 (bisección, sin mirar ninguna verdad); para el balón parado, `temp_d` 0,2 y `bias` 0.
 
 ## Datos externos
 
@@ -60,7 +63,7 @@ sin modificar: features (`fe_geometry`, `fb_ball`), limpieza de porteros (`gklib
 decodificador (`hmm3`, `make_submission.decode`). Versiones que fija su `uv.lock`: Python 3.12.0, numpy 2.5.4,
 scikit-learn 1.9.1, pandas 3.1.0, scipy 1.18.1.
 
-## Regenerar `e1_v6.csv`
+## Regenerar `e1_v7.csv`
 
 Con un solo comando, desde `<raíz>` en Git Bash:
 
@@ -79,15 +82,17 @@ sh dfl/regenerar_e1.sh
 | 6 | `make_e1.py build <partido>` ×7 | features de entrenamiento de la DFL degradada | no |
 | 7 | `make_e1.py` | entrena con la DFL y Metrica, predice BAR-ATH y escribe el CSV | sí |
 
-El CSV sale en `more-than-a-hack-2027/evaluation/results/e1_v6.csv`, con saltos de línea `\n`. Lo derivado se guarda
+El CSV sale en `more-than-a-hack-2027/evaluation/results/e1_v7.csv`, con saltos de línea `\n`. Lo derivado se guarda
 en `MTAH_DATA_DIR/cache/` y en `pablo_v6/out/`; nada se escribe dentro de un repo. Los pasos que leen BAR-ATH solo
 imprimen cifras agregadas.
 
-**Resultado esperado:** sha256 `d6f89df72217ec3ec4e72615c3a04f7d3b24321276bf099e1b94c8e0408c64b6`. Se comprobó el
-08/11/2026 en una copia limpia: carpetas nuevas, sin ninguna caché previa, con entornos creados desde `uv.lock` y
-`requirements-idsse.txt`. Ese mismo sha sale con 4 y con 8 hilos. Además, todos los intermedios (features de BAR-ATH, npz de
-la DFL, recuentos y modelo de huecos) salieron idénticos a los originales. Tiempo: 1 h 20 min en un portátil (paso 4,
-15 min; paso 6, 36 min; paso 7, 13 min).
+**Resultado esperado:** sha256 `2751cc5fbe9876d4e7014425e516d9000fe57e0de7e8606fa48b50ebf9ce3a7b` (e1_v7). Se comprobó
+el 09/11/2026 con 4 y con 8 hilos; con el mismo código, `make_e1.py v6` sigue dando el sha de e1_v6
+(`d6f89df72217ec3ec4e72615c3a04f7d3b24321276bf099e1b94c8e0408c64b6`). e1_v6 se comprobó el 08/11/2026 en una copia
+limpia: carpetas nuevas, sin ninguna caché previa, con entornos creados desde `uv.lock` y `requirements-idsse.txt`, y
+todos los intermedios (features de BAR-ATH, npz de la DFL, recuentos y modelo de huecos) salieron idénticos a los
+originales. Tiempo: 1 h 20 min en un portátil (paso 4, 15 min; paso 6, 36 min; paso 7, 13 min). Los pasos 1 a 6 no cambian de e1_v6 a
+e1_v7. La copia limpia de e1_v7 está pendiente.
 
 ## Qué se usa de BAR-ATH y por qué (para el documento técnico)
 
@@ -98,8 +103,8 @@ la DFL, recuentos y modelo de huecos) salieron idénticos a los originales. Tiem
   forma parte de la entrega, también sale de BAR-ATH. Es la "zona gris" consultada a la organización: no se usa
   ninguna etiqueta, ni verdadera ni pseudo-etiqueta.
 - **Nada de BAR-ATH se usa para entrenar, ajustar ni elegir.** Los modelos se entrenan con la DFL y Metrica, y las
-  decisiones (ventanas de D, limpieza de porteros, temperatura, parámetros de D, contexto temporal) se tomaron con los
-  jueces externos.
+  decisiones (ventanas de D, limpieza de porteros, temperatura, parámetros de D, contexto temporal, pesos por duración
+  de la posesión) se tomaron con los jueces externos.
 
 La validación (jueces DFL y Metrica, guarda RV2 y regla de ruido entre semillas) está en el repo privado de notas
 del equipo.

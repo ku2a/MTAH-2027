@@ -1,5 +1,5 @@
 #!/bin/sh
-# Regenera la entrega e1_v6 desde cero (Git Bash en Windows o sh en Linux/macOS). Ver README.md.
+# Regenera la entrega e1_v7 desde cero (Git Bash en Windows o sh en Linux/macOS). Ver README.md.
 #
 #   export MTAH_DATA_DIR=...        # datos del reto (tactical/) y de la DFL (external/idsse/)
 #   sh dfl/regenerar_e1.sh          # desde la carpeta que contiene more-than-a-hack-2027/, pablo_v6/ y dfl/
@@ -42,6 +42,6 @@ export OMP_NUM_THREADS=4
 paso "7/7 modelos y CSV de BAR-ATH"
 "$PY" -u ../dfl/make_e1.py
 cd "$RAIZ"
-sha256sum more-than-a-hack-2027/evaluation/results/e1_v6.csv
-"$PY" more-than-a-hack-2027/evaluation/validate_submission.py more-than-a-hack-2027/evaluation/results/e1_v6.csv
-echo "esperado: d6f89df72217ec3ec4e72615c3a04f7d3b24321276bf099e1b94c8e0408c64b6"
+sha256sum more-than-a-hack-2027/evaluation/results/e1_v7.csv
+"$PY" more-than-a-hack-2027/evaluation/validate_submission.py more-than-a-hack-2027/evaluation/results/e1_v7.csv
+echo "esperado: 2751cc5fbe9876d4e7014425e516d9000fe57e0de7e8606fa48b50ebf9ce3a7b"

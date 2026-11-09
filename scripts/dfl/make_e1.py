@@ -11,7 +11,8 @@ Diferencias con make_v6_external.py (ext_E1_c1):
   - Partes = bloques puntuados oficiales (games.half_video_blocks) en vez de la detección con el pitido del vídeo.
   - La DFL de entrenamiento se degrada con barath_gap_model.json nuevo (estado D del modelo externo, no del HMM 0,2).
   - Lo demás (ventanas de D, limpieza de porteros, temperatura) sale de CONFIG, decidido en datos externos por
-    dfl_e1_judge.py.
+    dfl_e1_judge.py y los jueces siguientes. CONFIG = e1_v7 (pesos por duración de la posesión, exp-110 a 114);
+    `make_e1.py v6` genera la anterior.
 Escribe evaluation/results/<nombre>.csv del clon oficial con '\\n'. La verdad pública no se carga. Solo agregados.
 """
 import os
@@ -54,7 +55,13 @@ CONFIG_V5 = dict(CONFIG_V4, name="e1_v5", ctx=True)
 # e1_v6 (04/11, exp-092): e1_v5 sin ningún resto de la constante 113.742. El modelo de huecos de BAR-ATH (con el que se
 # degrada la DFL de entrenamiento) toma el estado D de un modelo entrenado con los recuentos de los bloques oficiales,
 # y las features de entrenamiento de la DFL se rehacen con él (feat_v3). Lo demás, igual que e1_v5.
-CONFIG = dict(CONFIG_V5, name="e1_v6", feat="feat_v3")
+CONFIG_V6 = dict(CONFIG_V5, name="e1_v6", feat="feat_v3")
+# e1_v7 (09/11, exp-110 a 114): e1_v6 con cada fila de entrenamiento de P_ball y P_free pesada por 1 / max(duración de
+# su posesión en la verdad de entrenamiento, 2 s) (pesos a media 1, prior ponderado) y la temperatura de la regla de
+# igual ritmo de exp-111: el mismo total de posesiones en la DFL l3s0 que e1_v6 con T 0,4 (bisección en [0,15; 0,40];
+# valor tal cual salió, sin redondear). Todo decidido en la DFL y Metrica; nada de BAR-ATH.
+CONFIG_V7 = dict(CONFIG_V6, name="e1_v7", w_spell=2.0, temp=0.23471679687500002)
+CONFIG = CONFIG_V7  # la entrega
 
 
 def use_feat_dir(cfg):
@@ -128,9 +135,36 @@ def team_training(mids, t_ctrl, extra=()):
     return Xfs, Xbs, ys
 
 
-def fit_team(Xfs, Xbs, ys):
-    return dict(pb=[fit_external(Xbs, ys, s) for s in SEEDS], pf=[fit_external(Xfs, ys, s) for s in SEEDS],
-                prior=float(np.concatenate(ys).mean()))
+def spell_weights(mids, t_ctrl, w_min):
+    """e1_v7 (exp-110): peso de cada fila de team_training = 1 / max(duración en s de la posesión de la verdad de
+    entrenamiento que la contiene, w_min). Mismas filas y verdad que team_training; una lista por partido."""
+    pm = dfllib.pm
+    ws = []
+    for mid in mids:
+        d = dfllib.load(mid)
+        ball, pl = dfllib.stacked(d, "ball")[:, :2], dfllib.stacked(d, "players").astype(np.float64)
+        gt = dfllib.official_style(dfllib.gt_labels(d), ball, pl, d["team"], t_ctrl, True)
+        vis = load_train(mid)[4]
+        idx = np.flatnonzero(((gt == "H") | (gt == "A")) & vis)[::STEP]
+        codes = pm.label_codes(gt)
+        dur = np.zeros(len(gt))
+        for a, b, _ in pm.possession_spells(codes, pm.valid_runs(codes)):
+            dur[a:b] = (b - a) / featlib.FPS
+        assert (dur[idx] > 0).all(), "fila de entrenamiento fuera de una posesión"
+        ws.append(1.0 / np.maximum(dur[idx], w_min))
+    return ws
+
+
+def fit_team(Xfs, Xbs, ys, ws=None):
+    if ws is None:
+        prior = float(np.concatenate(ys).mean())
+    else:  # prior ponderado con los mismos pesos (a media 1)
+        assert [len(w) for w in ws] == [len(y) for y in ys], "pesos y filas distintos"
+        w, y = np.concatenate(ws).astype(np.float64), np.concatenate(ys)
+        w = w / w.mean()
+        prior = float(np.sum(w * y) / np.sum(w))
+    return dict(pb=[fit_external(Xbs, ys, s, ws) for s in SEEDS], pf=[fit_external(Xfs, ys, s, ws) for s in SEEDS],
+                prior=prior)
 
 
 def team_probs(md, Xf, Xb):
@@ -186,13 +220,17 @@ def build_inputs(cfg):
     X_free, X_ball = barath_features(tr, halves) if cfg["gk_clean"] else raw_features()
     mids = dfllib.match_ids()
     extra = metrica_training(cfg["t_ctrl"]) if cfg["metrica"] else ()
-    md = fit_team(*team_training(mids, cfg["t_ctrl"], extra))
+    ws = None
+    if cfg.get("w_spell"):  # e1_v7: pesos por duración de la posesión (exp-110)
+        assert not cfg["metrica"] and cfg.get("ctx")
+        ws = spell_weights(mids, cfg["t_ctrl"], cfg["w_spell"])
+    md = fit_team(*team_training(mids, cfg["t_ctrl"], extra), ws)
     pv, pf, prior = team_probs(md, X_free, X_ball)
     if cfg.get("ctx"):
         import ctxlib as ctx  # P_free con contexto temporal (exp-087), mismas filas y etiqueta
         assert cfg["t_ctrl"] == 1.0 and not cfg["metrica"]
         pb = np.mean([c.predict_proba(X_ball)[:, 1] for c in md["pb"]], 0)
-        pf = ctx.predict(ctx.fit_pf(mids), ctx.context(X_free, ctx.seg_ids(len(X_free), halves)))
+        pf = ctx.predict(ctx.fit_pf(mids, ws), ctx.context(X_free, ctx.seg_ids(len(X_free), halves)))
         pv = product(pb, pf, prior)
     del X_free, X_ball
 
@@ -253,7 +291,8 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "build":
         use_feat_dir(CONFIG)  # features con el modelo de huecos actual (barath_gap_model.json)
         build(sys.argv[2])
-    elif len(sys.argv) > 1 and sys.argv[1] in ("v2", "v3", "v4", "v5"):
-        main({"v2": CONFIG_V2, "v3": CONFIG_V3, "v4": CONFIG_V4, "v5": CONFIG_V5}[sys.argv[1]])  # versiones anteriores
+    elif len(sys.argv) > 1 and sys.argv[1] in ("v2", "v3", "v4", "v5", "v6"):
+        main({"v2": CONFIG_V2, "v3": CONFIG_V3, "v4": CONFIG_V4, "v5": CONFIG_V5,
+              "v6": CONFIG_V6}[sys.argv[1]])  # versiones anteriores
     else:
         main()

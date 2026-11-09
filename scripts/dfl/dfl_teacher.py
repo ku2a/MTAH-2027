@@ -110,8 +110,14 @@ def dead_md_all(mids):
     return paths
 
 
-def fit_external(Xs, ys, seed):
-    return HistGradientBoostingClassifier(max_iter=200, random_state=seed).fit(np.concatenate(Xs), np.concatenate(ys))
+def fit_external(Xs, ys, seed, ws=None):
+    """GBM con las filas de varios partidos. ws (opcional, e1_v7 / exp-110): pesos por fila, una lista por partido como
+    Xs, normalizados a media 1 en el conjunto. Sin ws, exactamente el ajuste de siempre."""
+    clf = HistGradientBoostingClassifier(max_iter=200, random_state=seed)
+    if ws is None:
+        return clf.fit(np.concatenate(Xs), np.concatenate(ys))
+    w = np.concatenate(ws).astype(np.float64)
+    return clf.fit(np.concatenate(Xs), np.concatenate(ys), sample_weight=w / w.mean())
 
 
 def product(p_ball, p_free, prior):
