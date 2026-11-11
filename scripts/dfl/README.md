@@ -108,3 +108,41 @@ e1_v7. La copia limpia de e1_v7 está pendiente.
 
 La validación (jueces DFL y Metrica, guarda RV2 y regla de ruido entre semillas) está en el repo privado de notas
 del equipo.
+
+## Versiones candidatas e1_v8 y e1_v9 (10-11/11/2026)
+
+Dos cambios de cumplimiento sobre e1_v7, sin ganancia de spellF1 buscada (en los jueces externos empatan con e1_v7).
+`make_e1.py` sigue generando **e1_v7** por defecto y `regenerar_e1.sh` sigue regenerando e1_v7; las dos se generan
+con `make_e1.py v8` y `make_e1.py v9`.
+
+- **e1_v8:** la DFL de entrenamiento pierde el balón con tasas de huecos medidas en **SkillCorner open data** (datos
+  externos) en vez de en BAR-ATH. Sustituye el paso 5 (`barath_gap_model.py`), que e1_v8 ya no usa.
+- **e1_v9:** e1_v8 sin la regla de «balón fuera» del decodificador (forzaba D cuando el balón se veía fuera del campo
+  cerca de un parón). La forma de esa regla venía de un ajuste antiguo que miraba la ventana pública, así que se quita.
+  En BAR-ATH solo cambia el 0,24 % de los frames (bordes de parones).
+
+Pasos (después de los pasos 1 a 4 de la tabla anterior; los dos scripts de SkillCorner solo usan la biblioteca estándar
+y numpy):
+
+```
+python -I -X utf8 dfl/skillcorner_download.py 4340d274572876239c154c90bc507a9b3250a656   # ~1,7 GB, comprueba el sha256 de cada fichero
+python -I -X utf8 dfl/skillcorner_gap_model.py                                           # 4 tasas de huecos -> MTAH_DATA_DIR/cache/skillcorner_gap_model.json
+cd pablo_v6
+for m in J03WMX J03WN1 J03WOH J03WOY J03WPY J03WQQ J03WR9; do .venv/Scripts/python.exe -u ../dfl/make_e1.py build $m v8; done
+.venv/Scripts/python.exe -u ../dfl/make_e1.py v9                                         # o v8
+```
+
+**Resultado esperado:** e1_v8 sha256 `57bb8818bce0ee5b8308e581451a930e0f232e1d90bd502334d8025d573e4715` (igual con 4 y
+8 hilos), e1_v9 sha256 `be845dd0bd644254ca93bda9da5d22e43caa95fe341c3c9491a0aae5d271ed26`. La copia limpia de estas
+versiones está pendiente.
+
+**SkillCorner open data:** <https://github.com/SkillCorner/opendata>, licencia MIT, commit
+`4340d274572876239c154c90bc507a9b3250a656`: tracking de retransmisión (10 fps) y fases de juego de 20 partidos de la
+A-League 2024/25. Solo se usa para medir cuánto y cuánto tiempo falta el balón con el juego vivo y parado; no se entrena
+con él. Los sha256 de los 40 ficheros están en `skillcorner_sha256.txt`.
+
+**Bloqueo de la verdad (11/11):** `dfllib.forbid_public_truth` instala además un audit hook de Python que hace fallar
+cualquier apertura de un fichero de verdad (`*possession_gt*` o lo que esté bajo `evaluation/gt/`), venga de `open`,
+pandas o numpy. `make_e1.py build` lo activa y sustituye `featlib.labels` de `scripts/explore/` (que leía la verdad
+pública al construir las features de la DFL, sin usarla) por una función que no lee nada. Se comprobó que las features
+y el CSV de e1_v8 salen idénticos byte a byte con el bloqueo.

@@ -37,13 +37,37 @@ def official_halves():
     games = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(games)
     return [(int(a), int(b) + 1) for _, a, b in games.half_video_blocks(games.GAME)]
-def forbid_public_truth():
-    """Bloquea la verdad pública en el camino de la entrega: cualquier intento de leerla hace fallar el script.
+def is_truth_path(path):
+    """True si `path` es un fichero de verdad del reto: *possession_gt* o cualquier cosa bajo evaluation/gt/."""
+    if isinstance(path, int):  # descriptor de fichero ya abierto
+        return False
+    p = os.path.normcase(os.path.abspath(os.fsdecode(path)))
+    parts = p.split(os.sep)
+    return "possession_gt" in os.path.basename(p) or any(
+        a == "evaluation" and b == "gt" for a, b in zip(parts, parts[1:]))
 
-    En el código de la rama kura-eda solo la cargan common.gt_codes (vía featlib.labels, para informes) y
-    possession_metrics.read_label_csv. Se sustituyen por funciones que fallan (las del evaluador siguen leyendo
-    predicciones). Requiere las rutas de la copia de Pablo (common, featlib).
+
+_TRUTH_HOOK = []
+
+
+def _truth_audit(event, args):
+    if event == "open" and args and args[0] is not None and is_truth_path(args[0]):
+        raise RuntimeError(f"el camino de la entrega ha intentado abrir un fichero de verdad: {os.fsdecode(args[0])}")
+
+
+def forbid_public_truth():
+    """Bloquea la verdad en el camino de la entrega: cualquier intento de leerla hace fallar el script.
+
+    Dos capas:
+      1. Un audit hook de Python (sys.addaudithook, evento "open") que hace fallar cualquier apertura de un fichero de
+         verdad (is_truth_path), venga de donde venga (open, pandas, numpy...). No se puede quitar una vez puesto.
+      2. common.gt_codes / featlib.gt_codes y possession_metrics.read_label_csv se sustituyen por funciones que fallan
+         (las del evaluador siguen leyendo predicciones).
+    Requiere las rutas de la copia de Pablo (common, featlib).
     """
+    if not _TRUTH_HOOK:
+        sys.addaudithook(_truth_audit)
+        _TRUTH_HOOK.append(True)
     import common
     import featlib
 

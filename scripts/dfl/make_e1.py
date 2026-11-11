@@ -61,29 +61,67 @@ CONFIG_V6 = dict(CONFIG_V5, name="e1_v6", feat="feat_v3")
 # igual ritmo de exp-111: el mismo total de posesiones en la DFL l3s0 que e1_v6 con T 0,4 (bisección en [0,15; 0,40];
 # valor tal cual salió, sin redondear). Todo decidido en la DFL y Metrica; nada de BAR-ATH.
 CONFIG_V7 = dict(CONFIG_V6, name="e1_v7", w_spell=2.0, temp=0.23471679687500002)
+# e1_v8 (10/11, exp-119): e1_v7 con la DFL de entrenamiento degradada con el modelo de huecos del balón medido en
+# SkillCorner open data (skillcorner_gap_model.py) en vez de en BAR-ATH; features en feat_sc. T de la misma regla de
+# igual ritmo (objetivo: el total de posesiones de e1_v7 en la DFL l3s0), tal cual salió de la bisección.
+CONFIG_V8 = dict(CONFIG_V7, name="e1_v8", feat="feat_sc", temp=0.23544921875000002,
+                 gap_model=os.path.join(dfllib.DATA, "cache", "skillcorner_gap_model.json"))
+# e1_v9 (11/11, exp-121, candidata): e1_v8 sin la regla de «balón fuera» del decodificador (auditoría H2: su forma se
+# decidió en parte con el arnés de la ventana pública). Solo cambia la decodificación: los modelos son los de e1_v8.
+CONFIG_V9 = dict(CONFIG_V8, name="e1_v9", ball_out=False)
 CONFIG = CONFIG_V7  # la entrega
+VERSIONS = {"v2": CONFIG_V2, "v3": CONFIG_V3, "v4": CONFIG_V4, "v5": CONFIG_V5, "v6": CONFIG_V6, "v7": CONFIG_V7,
+            "v8": CONFIG_V8, "v9": CONFIG_V9}
+GAP_MODEL_BARATH = dfllib.GAP_MODEL
 
 
 def use_feat_dir(cfg):
-    """Carpeta de las features de entrenamiento de la DFL de la configuración (feat_v2 hasta e1_v5, feat_v3 en e1_v6)."""
+    """Carpeta de las features de entrenamiento de la DFL de la configuración (feat_v2 hasta e1_v5, feat_v3 en e1_v6) y
+    modelo de huecos con el que build() degrada la DFL (el de BAR-ATH salvo que la configuración diga otro, e1_v8)."""
     global FEAT_DIR
     FEAT_DIR = os.path.join(dfllib.CACHE, cfg.get("feat", "feat_v2"))
+    dfllib.GAP_MODEL = cfg.get("gap_model", GAP_MODEL_BARATH)
 
 
 def feat_path(mid):
     return os.path.join(FEAT_DIR, mid + ".npz")
 
 
+class _NoLabels:
+    """Resultado de featlib.labels() sustituida en build(): cualquier uso falla (las features no usan etiquetas)."""
+
+    def __getitem__(self, k):
+        raise RuntimeError(f"las features han pedido etiquetas ({k!r})")
+
+    __getattr__ = __getitem__
+
+
+def _no_labels(tr):
+    return _NoLabels()
+
+
 def build(mid):
-    """Features de un partido de la DFL degradado (nivel 2, semilla 0, modelo de huecos nuevo) y su máscara de balón."""
+    """Features de un partido de la DFL degradado (nivel 2, semilla 0, modelo de huecos nuevo) y su máscara de balón.
+
+    Auditoría H1 (11/11): mf.ball_families() ejecuta fb_ball.py hasta el corte, y su línea `lab = labels(tr)` llamaba a
+    featlib.labels, que lee la verdad pública (common.gt_codes) aunque las features no la usan. Ahora la verdad queda
+    bloqueada (forbid_public_truth: cualquier apertura de un fichero de verdad hace fallar el script) y labels se
+    sustituye, como en barath_features.py, por una función que no lee nada y cuyo resultado falla si se usa.
+    """
     if os.path.exists(feat_path(mid)):
         return
-    g, _ = degraded_game(mid, 0)
-    periods = mf.periods_of(g)
-    tr = mf.as_tracking(g)
-    mf.point_globals_at(tr, periods)
-    Xf, nf = mf.free_families(tr)
-    Xb, nb = mf.ball_families()
+    dfllib.forbid_public_truth()
+    old_labels = featlib.labels
+    featlib.labels = _no_labels
+    try:
+        g, _ = degraded_game(mid, 0)
+        periods = mf.periods_of(g)
+        tr = mf.as_tracking(g)
+        mf.point_globals_at(tr, periods)
+        Xf, nf = mf.free_families(tr)
+        Xb, nb = mf.ball_families()
+    finally:
+        featlib.labels = old_labels
     os.makedirs(FEAT_DIR, exist_ok=True)
     np.savez(feat_path(mid), Xf=Xf.astype(np.float32), Xb=Xb.astype(np.float32), nf=np.array(nf), nb=np.array(nb),
              vis=np.isfinite(g.ball[:, 0]))
@@ -207,6 +245,8 @@ def build_inputs(cfg):
     with np.errstate(invalid="ignore"):
         ball_out = (bm[:, 0] < -ms.OUT_MARGIN) | (bm[:, 0] > L + ms.OUT_MARGIN) | \
                    (bm[:, 1] < -ms.OUT_MARGIN) | (bm[:, 1] > W + ms.OUT_MARGIN)
+    if cfg.get("ball_out", True) is False:  # e1_v9 (exp-121): sin la regla de balón fuera
+        ball_out = np.zeros_like(ball_out)
 
     team = tr.equipo.astype(np.int8)
     xy_d = dedupe(mask_no_velocity(tr.metros(tr.xy), tr.velocidad), team)
@@ -288,11 +328,10 @@ if __name__ == "__main__":
     # features de la carpeta por defecto (feat_v2). Se registra el script como make_e1 para que usen la misma.
     assert sys.modules.get("make_e1") in (None, sys.modules[__name__]), "make_e1 ya importado por otra vía"
     sys.modules["make_e1"] = sys.modules[__name__]
-    if len(sys.argv) > 1 and sys.argv[1] == "build":
-        use_feat_dir(CONFIG)  # features con el modelo de huecos actual (barath_gap_model.json)
+    if len(sys.argv) > 1 and sys.argv[1] == "build":  # build <partido> [versión]
+        use_feat_dir(VERSIONS[sys.argv[3]] if len(sys.argv) > 3 else CONFIG)  # features con su modelo de huecos
         build(sys.argv[2])
-    elif len(sys.argv) > 1 and sys.argv[1] in ("v2", "v3", "v4", "v5", "v6"):
-        main({"v2": CONFIG_V2, "v3": CONFIG_V3, "v4": CONFIG_V4, "v5": CONFIG_V5,
-              "v6": CONFIG_V6}[sys.argv[1]])  # versiones anteriores
+    elif len(sys.argv) > 1 and sys.argv[1] in VERSIONS:
+        main(VERSIONS[sys.argv[1]])  # otras versiones (v8: modelo de huecos de SkillCorner)
     else:
         main()
