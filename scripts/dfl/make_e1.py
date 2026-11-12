@@ -5,15 +5,19 @@
     .venv\\Scripts\\python.exe -u ..\\dfl\\make_e1.py build <partido>     # features de entrenamiento de la DFL
     .venv\\Scripts\\python.exe -u ..\\dfl\\make_e1.py                     # CSV de BAR-ATH
 
+    .venv\\Scripts\\python.exe -u ..\\dfl\\make_e1.py v7                  # otra versión (v2 ... v10)
+
 Diferencias con make_v6_external.py (ext_E1_c1):
   - No ejecuta el build de la v6, que entrena con pseudo-etiquetas de BAR-ATH. Solo toma de BAR-ATH sus entradas:
-    tracking, visibilidad del balón, balón fuera y las features ya calculadas.
+    tracking, visibilidad del balón y las features ya calculadas (y, hasta e1_v8, el balón fuera del campo).
   - Partes = bloques puntuados oficiales (games.half_video_blocks) en vez de la detección con el pitido del vídeo.
-  - La DFL de entrenamiento se degrada con barath_gap_model.json nuevo (estado D del modelo externo, no del HMM 0,2).
-  - Lo demás (ventanas de D, limpieza de porteros, temperatura) sale de CONFIG, decidido en datos externos por
-    dfl_e1_judge.py y los jueces siguientes. CONFIG = e1_v7 (pesos por duración de la posesión, exp-110 a 114);
-    `make_e1.py v6` genera la anterior.
-Escribe evaluation/results/<nombre>.csv del clon oficial con '\\n'. La verdad pública no se carga. Solo agregados.
+  - Lo demás (modelo de huecos, ventanas de D, limpieza de porteros, temperatura...) sale de CONFIG, decidido en datos
+    externos por dfl_e1_judge.py y los jueces siguientes.
+Entrega: CONFIG = e1_v10 (11/11): pesos por duración de la posesión (e1_v7), huecos del balón medidos en SkillCorner
+(e1_v8), sin la regla de balón fuera (e1_v9) y D hasta el saque inicial de la Smart Tagging (e1_v10). `make_e1.py v7`
+regenera la anterior candidata.
+Escribe evaluation/results/<nombre>.csv del clon oficial con '\\n'. La verdad está bloqueada (forbid_public_truth).
+Solo agregados.
 """
 import os
 import sys
@@ -69,9 +73,56 @@ CONFIG_V8 = dict(CONFIG_V7, name="e1_v8", feat="feat_sc", temp=0.235449218750000
 # e1_v9 (11/11, exp-121, candidata): e1_v8 sin la regla de «balón fuera» del decodificador (auditoría H2: su forma se
 # decidió en parte con el arnés de la ventana pública). Solo cambia la decodificación: los modelos son los de e1_v8.
 CONFIG_V9 = dict(CONFIG_V8, name="e1_v9", ball_out=False)
-CONFIG = CONFIG_V7  # la entrega
+# e1_v10 (11/11, exp-122, candidata): e1_v9 con D desde el inicio de cada bloque puntuado hasta el inicio de la fase
+# «Kick Off (Start)» de esa parte en la Smart Tagging (entrada permitida). El FAQ oficial avisa de que la 2ª parte se
+# puntúa desde antes del saque y que ese tramo es todo D (el balón no está en juego). Ningún frame escrito a mano y
+# ningún parámetro ajustado: se usa el inicio de la fase tal cual (empieza unos segundos antes del golpeo).
+CONFIG_V10 = dict(CONFIG_V9, name="e1_v10", kickoff_tag=True)
+# e1_v11 (12/11, exp-126, candidata): e1_v10, pero la 2ª parte se decodifica desde el inicio del bloque con D obligado
+# (force_dead de hmm3.viterbi3) hasta el inicio de la fase «Kick Off (Start)», en vez de cortar el bloque ahí. El
+# decodificador llega a la fase ya dentro del parón y sale cuando P(muerto) baja (e1_v10 arrancaba en frío a ~3 s del
+# golpeo, donde no cabe el parón mínimo de 4 s, y abría una posesión). Mismas entradas y modelos que e1_v10.
+CONFIG_V11 = dict(CONFIG_V10, name="e1_v11", kickoff_force=True)
+# e1_v12 (12/11, exp-129, candidata): e1_v10 con los jugadores visibles del entrenamiento de D (deadlib.truncate_like)
+# medidos en SkillCorner open data, solo en los frames con >= 1 jugador detectado (cámara que encuadra el juego; equivale
+# a los frames con proyección sobre el campo), en vez de en BAR-ATH (G2). skillcorner_counts.py + dfl_g2b_confirm.py.
+CONFIG_V12 = dict(CONFIG_V10, name="e1_v12", counts=os.path.join(dfllib.DATA, "cache", "skillcorner_counts_det.npy"))
+# e1_v13 (12/11, exp-135, candidata): e1_v12 con el modelo de balón parado entrenado solo con la DFL (sin Metrica sample
+# data, que no declara licencia; la organización no dio permiso). Elegido por la regla de M1 frente a DFL + SkillCorner.
+CONFIG_V13 = dict(CONFIG_V12, name="e1_v13", dead_metrica=False)
+CONFIG = CONFIG_V10  # la entrega (11/11, Nieves); hasta el 11/11 era CONFIG_V7
 VERSIONS = {"v2": CONFIG_V2, "v3": CONFIG_V3, "v4": CONFIG_V4, "v5": CONFIG_V5, "v6": CONFIG_V6, "v7": CONFIG_V7,
-            "v8": CONFIG_V8, "v9": CONFIG_V9}
+            "v8": CONFIG_V8, "v9": CONFIG_V9, "v10": CONFIG_V10, "v11": CONFIG_V11, "v12": CONFIG_V12, "v13": CONFIG_V13}
+KICKOFF_MAX_S = 600  # salvaguarda a priori: si la fase de saque cae a más de 10 min del inicio del bloque, no se usa
+
+
+def kickoff_tags(halves):
+    """e1_v10: [(inicio del bloque, inicio de la fase Kick Off (Start) de esa parte)] para forzar D entre medias.
+
+    Lee la Smart Tagging con el cargador oficial (starter/load_smart_tagging.load, ruta por games.require). La parte de
+    cada fase sale de su etiqueta Half ("1st Half" / "2nd Half"); si hay varias, la primera. Solo se fuerza si la fase
+    empieza dentro del bloque y a menos de KICKOFF_MAX_S de su inicio; si no, ese bloque se decodifica entero, como
+    en e1_v9. No se escribe ningún frame del partido.
+    """
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "load_smart_tagging_oficial", os.path.join(dfllib.OFFICIAL, "starter", "load_smart_tagging.py"))
+    st = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(st)
+    events = [e for e in st.load()
+              if (e["code"] or "").strip().lower() == st.KICKOFF_CODE
+              and (e["tags"].get("Type") or "").strip().lower() == st.KICKOFF_TYPE]
+    out = []
+    for i, (a, b) in enumerate(halves):
+        name = ("1st Half", "2nd Half")[i]
+        starts = sorted(e["start_frame"] for e in events if e["tags"].get("Half") == name)
+        assert len(starts) == 1, f"{name}: {len(starts)} fases Kick Off (Start) (se espera exactamente una)"
+        k = starts[0] if starts else a
+        if a < k < b and k - a <= KICKOFF_MAX_S * featlib.FPS:
+            out.append((a, int(k)))
+        print(f"{name}: {len(starts)} fase(s) Kick Off (Start); D forzado al inicio del bloque "
+              f"{(k - a) / featlib.FPS if out and out[-1][0] == a else 0:.1f} s", flush=True)
+    return out
 GAP_MODEL_BARATH = dfllib.GAP_MODEL
 
 
@@ -133,14 +184,15 @@ def load_train(mid):
     return z["Xf"], z["Xb"], [str(x) for x in z["nf"]], [str(x) for x in z["nb"]], z["vis"]
 
 
-def dead_train_sets(windows, counts_path=dfl_dead.COUNTS):
-    """Conjuntos de entrenamiento de D (Metrica 3 + DFL 7) con las ventanas dadas, como dfl_dead.train_set."""
+def dead_train_sets(windows, counts_path=dfl_dead.COUNTS, metrica=True):
+    """Conjuntos de entrenamiento de D (Metrica 3 + DFL 7) con las ventanas dadas, como dfl_dead.train_set.
+    metrica=False (e1_v13, exp-135): no se carga Metrica sample data (sin licencia declarada); solo la DFL."""
     old = dfl_dead.W
     dfl_dead.W = windows
     try:
         counts = np.load(counts_path)
         met = {gid: dfl_dead.train_set(g.xy, g.team, M_PITCH, g.dead, g.period > 0, counts, gid)
-               for gid, g in ((gid, load_game(gid)) for gid in (1, 2, 3))}
+               for gid, g in ((gid, load_game(gid)) for gid in (1, 2, 3))} if metrica else {}
         dfl = {}
         for i, mid in enumerate(dfllib.match_ids()):
             d = dfllib.load(mid)
@@ -223,14 +275,44 @@ def main(cfg=CONFIG):
 
 def decode_cfg(m, vis):
     """Decodifica las entradas de build_inputs con la máscara de balón visible `vis` (la real o una de la guarda)."""
+    if m.get("kickoff_force"):
+        return decode_force(m, vis)
     old, old_dp = ms.PRIOR_D, ms.D_PARAMS
     ms.PRIOR_D = m["prior_d"]
     if m.get("d_params"):
         ms.D_PARAMS = dict(m["d_params"])
+    forced = m.get("kickoff_d") or []
+    if forced:  # e1_v10: cada bloque se decodifica desde el saque de la Smart Tagging y antes es D
+        start = dict(forced)
+        m = dict(m, periods=[(start.get(a, a), b) for a, b in m["periods"]])
     try:
-        return ms.decode(m, vis)
+        pred = ms.decode(m, vis)
     finally:
         ms.PRIOR_D, ms.D_PARAMS = old, old_dp
+    for a, k in forced:
+        pred[a:k] = 2
+    return pred
+
+
+def decode_force(m, vis):
+    """e1_v11 (exp-126): cada bloque oficial entero, con D obligado (force_dead) desde su inicio hasta el inicio de la
+    fase de saque de kickoff_d. Como make_submission.decode sin la regla de balón fuera (apagada desde e1_v9): X fuera
+    de los bloques y D entre el final del primero y el inicio del segundo."""
+    import hmm3
+    assert not m["ball_out"].any(), "kickoff_force supone la regla de balón fuera apagada"
+    dp = dict(m["d_params"]) if m.get("d_params") else dict(ms.D_PARAMS)
+    p_team = np.where(vis, m["p_vis"], m["p_free"])
+    pred = np.full(len(vis), 3, np.int8)
+    ends = dict(m.get("kickoff_d") or [])
+    for a, b in m["periods"]:
+        force = np.zeros(b - a, bool)
+        if a in ends:
+            force[:ends[a] - a] = True
+        pred[a:b] = hmm3.viterbi3(p_team[a:b], m["p_dead"][a:b], m["prior"], m["prior_d"],
+                                  force_dead=force, temp_t=m["temp"], **dp)
+    (_, end1), (ko2, _) = m["periods"]
+    pred[end1:ko2] = 2
+    return pred
 
 
 def build_inputs(cfg):
@@ -252,7 +334,7 @@ def build_inputs(cfg):
     xy_d = dedupe(mask_no_velocity(tr.metros(tr.xy), tr.velocidad), team)
     Xd = dead_features(xy_d, team, atd.CAMPO, windows_s=cfg["windows"]).values
     del xy_d
-    met, dfl = dead_train_sets(cfg["windows"], cfg["counts"])
+    met, dfl = dead_train_sets(cfg["windows"], cfg["counts"], cfg.get("dead_metrica", True))
     clf, prior_d = dfl_dead.fit(list(met.values()) + list(dfl.values()))
     p_dead = clf.predict_proba(Xd)[:, 1]
     del Xd
@@ -274,8 +356,10 @@ def build_inputs(cfg):
         pv = product(pb, pf, prior)
     del X_free, X_ball
 
+    kickoff_d = kickoff_tags(halves) if cfg.get("kickoff_tag") else []
     return dict(p_vis=pv, p_free=pf, prior=prior, p_dead=p_dead, ball_out=ball_out, temp=cfg["temp"], periods=halves,
-                prior_d=prior_d, d_params=cfg.get("d_params"), bv=bv)
+                prior_d=prior_d, d_params=cfg.get("d_params"), bv=bv, kickoff_d=kickoff_d,
+                kickoff_force=cfg.get("kickoff_force", False))
 
 
 def barath_features(tr, periods):

@@ -57,6 +57,12 @@ def main():
     paths = sorted(t["path"] for t in tree["tree"] if t["type"] == "blob" and t["path"].startswith("data/matches/")
                    and t["path"].endswith(("_tracking_extrapolated.jsonl", "_phases_of_play.csv")))
     lines = [f"# SkillCorner open data ({REPO}, licencia MIT), commit {commit}"]
+    expected = {}  # si ya hay hashes anotados para este commit, cada fichero tiene que dar el mismo sha256
+    if os.path.exists(SHA_FILE):
+        with open(SHA_FILE, encoding="utf-8") as f:
+            old = f.read().splitlines()
+        if old and old[0] == lines[0]:
+            expected = {ln.split("  ", 1)[1]: ln.split("  ", 1)[0] for ln in old[1:] if ln.strip()}
     for p in paths:
         mid = p.split("/")[2]
         out = os.path.join(DEST, mid, os.path.basename(p))
@@ -68,11 +74,15 @@ def main():
             download(f"https://media.githubusercontent.com/media/{REPO}/{commit}/{p}", out, oid)
         else:
             download(raw, out)
-        lines.append(f"{sha256(out)}  {mid}/{os.path.basename(p)}")
+        rel, got = f"{mid}/{os.path.basename(p)}", sha256(out)
+        assert rel not in expected or expected[rel] == got, f"{rel}: sha256 {got} distinto del anotado {expected[rel]}"
+        lines.append(f"{got}  {rel}")
         print(f"{mid}/{os.path.basename(p)}: {os.path.getsize(out) / 2**20:.0f} MB", flush=True)
+    assert not expected or len(expected) == len(paths), "el commit tiene otros ficheros que los anotados"
     with open(SHA_FILE, "w", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
-    print(f"{len(paths)} ficheros -> {DEST}; hashes en {SHA_FILE}")
+    print(f"{len(paths)} ficheros -> {DEST}; hashes en {SHA_FILE}"
+          + (" (iguales a los anotados)" if expected else ""))
 
 
 if __name__ == "__main__":
