@@ -1,10 +1,12 @@
-"""Comprueba (o, con --write, anota) el sha256 de los datos externos descargados: DFL / IDSSE y Metrica.
+"""Comprueba (o, con --write, anota) el sha256 de los datos externos descargados: DFL / IDSSE.
 
     python verify_external.py <carpeta de pablo_v6>            # comprueba external_sha256.txt
     python verify_external.py <carpeta de pablo_v6> --write    # lo vuelve a escribir (solo al fijar la versión)
 
 - DFL: MTAH_DATA_DIR/external/idsse/DFL_*.xml (download_idsse.sh).
-- Metrica: <pablo_v6>/data/external/metrica/data/... (scripts/download_metrica.py de la rama kura-eda).
+Desde e1_v13 (14/11, D9) ya no se comprueba Metrica sample data: no declara licencia y la entrega no la usa (exp-135).
+Las versiones anteriores (e1_v2 ... e1_v12) sí la necesitan; sus 9 ficheros quedaron anotados hasta el 13/11 en el
+historial de external_sha256.txt. El argumento <carpeta de pablo_v6> se mantiene para no cambiar la llamada.
 Son datos abiertos de otros partidos; no se toca nada de BAR-ATH. Solo imprime nombres de fichero y sí/no.
 """
 import glob
@@ -26,12 +28,9 @@ def sha256(path):
 
 def files(pablo):
     idsse = os.path.join(os.environ["MTAH_DATA_DIR"], "external", "idsse")
-    metrica = os.path.join(pablo, "data", "external", "metrica")
     out = {}
     for p in sorted(glob.glob(os.path.join(idsse, "DFL_*.xml"))):
         out["idsse/" + os.path.basename(p)] = p
-    for p in sorted(glob.glob(os.path.join(metrica, "data", "*", "*"))):
-        out["metrica/" + os.path.relpath(p, metrica).replace(os.sep, "/")] = p
     return out
 
 

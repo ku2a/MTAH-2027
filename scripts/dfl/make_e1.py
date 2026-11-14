@@ -5,7 +5,7 @@
     .venv\\Scripts\\python.exe -u ..\\dfl\\make_e1.py build <partido>     # features de entrenamiento de la DFL
     .venv\\Scripts\\python.exe -u ..\\dfl\\make_e1.py                     # CSV de BAR-ATH
 
-    .venv\\Scripts\\python.exe -u ..\\dfl\\make_e1.py v7                  # otra versión (v2 ... v10)
+    .venv\\Scripts\\python.exe -u ..\\dfl\\make_e1.py v10                 # otra versión (v2 ... v13)
 
 Diferencias con make_v6_external.py (ext_E1_c1):
   - No ejecuta el build de la v6, que entrena con pseudo-etiquetas de BAR-ATH. Solo toma de BAR-ATH sus entradas:
@@ -13,12 +13,14 @@ Diferencias con make_v6_external.py (ext_E1_c1):
   - Partes = bloques puntuados oficiales (games.half_video_blocks) en vez de la detección con el pitido del vídeo.
   - Lo demás (modelo de huecos, ventanas de D, limpieza de porteros, temperatura...) sale de CONFIG, decidido en datos
     externos por dfl_e1_judge.py y los jueces siguientes.
-Entrega: CONFIG = e1_v10 (11/11): pesos por duración de la posesión (e1_v7), huecos del balón medidos en SkillCorner
-(e1_v8), sin la regla de balón fuera (e1_v9) y D hasta el saque inicial de la Smart Tagging (e1_v10). `make_e1.py v7`
-regenera la anterior candidata.
+Entrega: CONFIG = e1_v13 (14/11): pesos por duración de la posesión (e1_v7), huecos del balón medidos en SkillCorner
+(e1_v8), sin la regla de balón fuera (e1_v9), D hasta el saque inicial de la Smart Tagging (e1_v10), jugadores visibles
+del entrenamiento de D medidos en SkillCorner (e1_v12) y modelo de D entrenado solo con la DFL, sin Metrica (e1_v13).
+`make_e1.py v10` regenera la entrega anterior (necesita Metrica y barath_counts.py, que ya no están en el camino).
 Escribe evaluation/results/<nombre>.csv del clon oficial con '\\n'. La verdad está bloqueada (forbid_public_truth).
 Solo agregados.
 """
+import json
 import os
 import sys
 
@@ -37,7 +39,7 @@ import make_v6_deaddfl as base  # noqa: E402
 import exp026_metrica_features as mf  # noqa: E402
 import dfl_dead  # noqa: E402
 from deadlib import dead_features, dedupe, mask_no_velocity  # noqa: E402
-from dfl_teacher import SEEDS, STEP, fit_external, product  # noqa: E402
+from dfl_teacher import SEEDS, STEP, fit_external, mix, product  # noqa: E402
 from dfl_v6 import PITCH, degraded_game, to_top_left  # noqa: E402
 from metrica_lib import PITCH as M_PITCH, load_game  # noqa: E402
 from mtah_2027 import atd  # noqa: E402
@@ -90,9 +92,38 @@ CONFIG_V12 = dict(CONFIG_V10, name="e1_v12", counts=os.path.join(dfllib.DATA, "c
 # e1_v13 (12/11, exp-135, candidata): e1_v12 con el modelo de balón parado entrenado solo con la DFL (sin Metrica sample
 # data, que no declara licencia; la organización no dio permiso). Elegido por la regla de M1 frente a DFL + SkillCorner.
 CONFIG_V13 = dict(CONFIG_V12, name="e1_v13", dead_metrica=False)
-CONFIG = CONFIG_V10  # la entrega (11/11, Nieves); hasta el 11/11 era CONFIG_V7
+# e1_v14 (14/11, exp-139, candidata): e1_v13 con una red temporal (TCN, tcnlib.py) sobre las mismas features, entrenada
+# solo con la DFL (tcn_export.py + tcn_train.py prod, en dfl/.venv-tcn) y mezclada con los árboles en log-odds alrededor
+# del prior (dfl_teacher.mix) en p_vis y p_free; T de la regla de igual ritmo en los jueces DFL suave + duro (bisección
+# de dfl_tcn_judge.py, ejecución 2 determinista, valor tal cual). Lee los logits de BAR-ATH ya calculados por la red
+# (fichero `tcn`, de tcn_train.py prod, que predice con la red cargada de sus pesos guardados).
+CONFIG_V14 = dict(CONFIG_V13, name="e1_v14", temp=0.33291015625,
+                  tcn=os.path.join(dfllib.DATA, "cache", "tcn", "out", "prod.npz"))
+# B2 (14/11, exp-138, en juicio): e1_v14 con las features de entrenamiento de la DFL rehechas ocultando jugadores con las
+# oclusiones medidas en SkillCorner open data (skillcorner_camera.py: frac_occluded y occlusion_mean_s, tal cual) en vez
+# de 0,07 / 4 s; features en feat_sc_occ. La red y la T de esta versión saldrían de su propio entrenamiento y juez
+# (tcn: prod_b2.npz, que aún no existe; temp: la de E5 hasta que el juez dé la suya).
+OCC_SKILLCORNER = (0.0274603332279767, 1.1453182674199625)
+CONFIG_B2 = dict(CONFIG_V14, name="e1_b2", feat="feat_sc_occ", occ=OCC_SKILLCORNER,
+                 tcn=os.path.join(dfllib.DATA, "cache", "tcn", "out", "prod_b2.npz"))
+# exp-142 (mejora 4): segunda copia degradada de la DFL de entrenamiento (semilla de degradación 1: 1000 + índice del
+# partido, como dfl_v6.degraded_game); solo para las secuencias de la red, no es una versión que se entregue.
+CONFIG_B2C1 = dict(CONFIG_B2, name="e1_b2c1", feat="feat_sc_occ_c1", deg_seed=1)
+CONFIG = CONFIG_V13  # la entrega (14/11, Nieves, D9); antes CONFIG_V10 (11/11) y CONFIG_V7 (hasta el 11/11)
 VERSIONS = {"v2": CONFIG_V2, "v3": CONFIG_V3, "v4": CONFIG_V4, "v5": CONFIG_V5, "v6": CONFIG_V6, "v7": CONFIG_V7,
-            "v8": CONFIG_V8, "v9": CONFIG_V9, "v10": CONFIG_V10, "v11": CONFIG_V11, "v12": CONFIG_V12, "v13": CONFIG_V13}
+            "v8": CONFIG_V8, "v9": CONFIG_V9, "v10": CONFIG_V10, "v11": CONFIG_V11, "v12": CONFIG_V12, "v13": CONFIG_V13,
+            "v14": CONFIG_V14, "b2": CONFIG_B2, "b2c1": CONFIG_B2C1}
+# B2b (14/11, exp-144, en juicio): e1_v14 con la pérdida de jugadores de la DFL de entrenamiento medida solo en SkillCorner
+# open data: ventana de cámara (skillcorner_camera.json, misma estructura que el juez duro) + oclusiones de SkillCorner,
+# en vez de 0,07 / 4 s; features en feat_sc_cam. Red y T: las de su propio entrenamiento y juez (prod_b2b.npz aún no
+# existe; temp: la de E5 hasta que el juez dé la suya).
+CONFIG_B2B = dict(CONFIG_V14, name="e1_b2b", feat="feat_sc_cam", occ=OCC_SKILLCORNER, camera=True,
+                  tcn=os.path.join(dfllib.DATA, "cache", "tcn", "out", "prod_b2b.npz"))
+VERSIONS["b2b"] = CONFIG_B2B
+# exp-146 (mejora 4 sobre e1_v14): segunda copia degradada de la DFL de entrenamiento con la degradación de e1_v14 (semilla
+# de degradación 1: 1000 + índice del partido); features en feat_sc_c1. Solo para las secuencias de la red; no se entrega.
+CONFIG_V14C1 = dict(CONFIG_V14, name="e1_v14c1", feat="feat_sc_c1", deg_seed=1)
+VERSIONS["v14c1"] = CONFIG_V14C1
 KICKOFF_MAX_S = 600  # salvaguarda a priori: si la fase de saque cae a más de 10 min del inicio del bloque, no se usa
 
 
@@ -129,9 +160,26 @@ GAP_MODEL_BARATH = dfllib.GAP_MODEL
 def use_feat_dir(cfg):
     """Carpeta de las features de entrenamiento de la DFL de la configuración (feat_v2 hasta e1_v5, feat_v3 en e1_v6) y
     modelo de huecos con el que build() degrada la DFL (el de BAR-ATH salvo que la configuración diga otro, e1_v8)."""
-    global FEAT_DIR
+    global FEAT_DIR, DEG_SEED
     FEAT_DIR = os.path.join(dfllib.CACHE, cfg.get("feat", "feat_v2"))
     dfllib.GAP_MODEL = cfg.get("gap_model", GAP_MODEL_BARATH)
+    # exp-138 (B2): oclusiones de jugadores de la degradación (None = 0,07 / 4 s) y semilla de degradación de build()
+    dfllib.OCCLUSION = cfg.get("occ")
+    DEG_SEED = cfg.get("deg_seed", 0)
+    # exp-144 (B2b): ventana de cámara de SkillCorner en la degradación (None = sin ventana)
+    dfllib.CAMERA = None
+    if cfg.get("camera"):
+        with open(SKILLCORNER_CAMERA, encoding="utf-8") as f:
+            dfllib.CAMERA = json.load(f)
+    if dfllib.OCCLUSION is not None and os.path.exists(SKILLCORNER_CAMERA):
+        with open(SKILLCORNER_CAMERA, encoding="utf-8") as f:
+            cam = json.load(f)
+        assert (cam["frac_occluded"], cam["occlusion_mean_s"]) == tuple(dfllib.OCCLUSION), \
+            "las oclusiones de la configuración no son las medidas en SkillCorner"
+
+
+SKILLCORNER_CAMERA = os.path.join(dfllib.DATA, "cache", "skillcorner_camera.json")
+DEG_SEED = 0
 
 
 def feat_path(mid):
@@ -165,7 +213,7 @@ def build(mid):
     old_labels = featlib.labels
     featlib.labels = _no_labels
     try:
-        g, _ = degraded_game(mid, 0)
+        g, _ = degraded_game(mid, DEG_SEED)
         periods = mf.periods_of(g)
         tr = mf.as_tracking(g)
         mf.point_globals_at(tr, periods)
@@ -355,11 +403,39 @@ def build_inputs(cfg):
         pf = ctx.predict(ctx.fit_pf(mids, ws), ctx.context(X_free, ctx.seg_ids(len(X_free), halves)))
         pv = product(pb, pf, prior)
     del X_free, X_ball
+    if cfg.get("tcn"):  # e1_v14 (exp-139): mezcla con la red temporal, igual que dfl_tcn_judge.py
+        lg, prior_net = tcn_logits25(cfg["tcn"], halves, len(pv), "barath")
+        pv, pf = tcn_mix(pv, pf, prior, lg, prior_net)
 
     kickoff_d = kickoff_tags(halves) if cfg.get("kickoff_tag") else []
     return dict(p_vis=pv, p_free=pf, prior=prior, p_dead=p_dead, ball_out=ball_out, temp=cfg["temp"], periods=halves,
                 prior_d=prior_d, d_params=cfg.get("d_params"), bv=bv, kickoff_d=kickoff_d,
                 kickoff_force=cfg.get("kickoff_force", False))
+
+
+def tcn_logits25(path, periods, n, key):
+    """e1_v14: logits de la red (5 Hz, calibrados y redondeados a 3 decimales) de cada semilla `<key>_s<s>_<parte>`,
+    media en log-odds e interpolación lineal a 25 Hz (centro de cada bloque de 5 frames); fuera de las partes, el logit
+    del prior (sin evidencia). Como dfl_tcn_judge.net25."""
+    z = np.load(path)
+    seeds = sorted(int(k.split("_s")[1]) for k in z.files if k.startswith("prior_s"))
+    lgs = []
+    for s in seeds:
+        lg = np.full(n, np.nan)
+        for i, (a, b) in enumerate(periods):
+            c = np.minimum(np.arange(a, b, 5) + 2, b - 1)
+            lg[a:b] = np.interp(np.arange(a, b), c, z[f"{key}_s{s}_{i}"])
+        lgs.append(lg)
+    prior = float(np.mean([float(z[f"prior_s{s}"]) for s in seeds]))
+    lg = np.mean(lgs, 0)
+    lg[np.isnan(lg)] = np.log(prior / (1 - prior))
+    return lg, prior
+
+
+def tcn_mix(pv, pf, prior, lg, prior_net):
+    """dfl_teacher.mix (0,5 / 0,5 en log-odds alrededor del prior) de los árboles con la red, en p_vis y en p_free."""
+    p = np.clip(1 / (1 + np.exp(-lg)), 1e-6, 1 - 1e-6)
+    return mix(pv, prior, p, prior_net), mix(pf, prior, p, prior_net)
 
 
 def barath_features(tr, periods):

@@ -23,6 +23,13 @@ import possession_metrics as pm  # noqa: E402
 DATA = os.environ["MTAH_DATA_DIR"]
 CACHE = os.path.join(DATA, "cache", "idsse")
 GAP_MODEL = os.path.join(DATA, "cache", "barath_gap_model.json")  # derivado de BAR-ATH: fuera del repo
+# exp-138 (B2): (fracción, duración media en s) de los jugadores perdidos en degrade(level 2). None = 0,07 / 4 s, como
+# hasta e1_v14 (origen no documentado). make_e1.use_feat_dir lo fija con el «occ» de la configuración.
+OCCLUSION = None
+# exp-144 (B2b): parámetros de la cámara medidos en SkillCorner (skillcorner_camera.json) o None (sin ventana, como hasta
+# e1_v14). Si se fija, degrade(level 2) oculta además a los jugadores fuera de una ventana en x que sigue al balón, con
+# la misma estructura que el juez duro (dfl_judge_sc.window) y su propio generador. make_e1.use_feat_dir lo fija.
+CAMERA = None
 COUNTS_BLOCKS = os.path.join(DATA, "cache", "barath_counts_blocks.npy")  # barath_counts.py
 
 
@@ -210,6 +217,34 @@ def alternating_mask(n, frac, mean_len, rng):
     return np.cumsum(flag)[:n] > 0
 
 
+def camera_window(ball_x, rng, p):
+    """Centro y ancho de la ventana por frame: copia literal de dfl_judge_sc.window (control C5 de exp-144)."""
+    import pandas as pd
+    from scipy.ndimage import gaussian_filter1d
+
+    import dfl_camera as cam
+    fps = 25
+    n = len(ball_x)
+    b = pd.Series(ball_x).ffill().bfill().values
+    smooth = gaussian_filter1d(b, 2 * fps)
+    lag = int(round(p["lag_s"] * fps))
+    center = (np.r_[np.full(lag, smooth[0]), smooth[:-lag]] if lag else smooth) + \
+        cam.ou(n, p["center_sigma_m"], p["center_tau_s"], rng)
+    width = p["width_m"] * np.exp(cam.ou(n, p["width_log_sigma"], p["width_tau_s"], rng))
+    center = np.clip(center, -cam.HALF_L - 8 + width / 2, cam.HALF_L + 8 - width / 2)
+    return np.clip(center, b - width / 2 + 1, b + width / 2 - 1), width
+
+
+def camera_seen(ball_x, players, p, rng):
+    """Jugadores dentro de la ventana (con el cierre de 13 frames del juez duro) y presentes en la DFL."""
+    from scipy.ndimage import binary_closing
+    center, width = camera_window(ball_x, rng, p)
+    seen = np.isfinite(players[..., 0]) & (np.abs(players[..., 0] - center[:, None]) <= width[:, None] / 2)
+    for j in range(players.shape[1]):
+        seen[:, j] = binary_closing(seen[:, j], np.ones(13, bool))
+    return seen & np.isfinite(players[..., 0])
+
+
 def degrade(d, level, seed):
     """Devuelve (ball_xy, players) degradados, ya concatenados.
 
@@ -222,6 +257,7 @@ def degrade(d, level, seed):
     players = stacked(d, "players").astype(np.float64)
     if level == 0:
         return ball, players
+    ball_x_true = ball[:, 0].copy()
     gm = load_gap_model()
     dead = stacked(d, "status", 0) == 0
     p_start = (gm["vivo"]["p_empieza"], gm["D"]["p_empieza"])
@@ -230,8 +266,11 @@ def degrade(d, level, seed):
     if level >= 2:
         ball += rng.normal(0, 0.3, ball.shape)
         n, p = players.shape[:2]
+        if CAMERA is not None:  # exp-144: después del ruido del balón, antes de las oclusiones (balón idéntico)
+            players[~camera_seen(ball_x_true, players, CAMERA, rng)] = np.nan
+        frac, mean_s = OCCLUSION or (0.07, 4.0)
         for j in range(p):
-            players[alternating_mask(n, 0.07, 4.0 * 25, rng), j] = np.nan
+            players[alternating_mask(n, frac, mean_s * 25, rng), j] = np.nan
     return ball, players
 
 
