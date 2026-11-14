@@ -42,6 +42,7 @@ from deadlib import dead_features, dedupe, mask_no_velocity  # noqa: E402
 from dfl_teacher import SEEDS, STEP, fit_external, mix, product  # noqa: E402
 from dfl_v6 import PITCH, degraded_game, to_top_left  # noqa: E402
 from metrica_lib import PITCH as M_PITCH, load_game  # noqa: E402
+from metrica_lib import Game  # noqa: E402  (e1_v13s / e1_v14s: swap_game)
 from mtah_2027 import atd  # noqa: E402
 
 FEAT_DIR = os.path.join(dfllib.CACHE, "feat_v2")  # features de entrenamiento de la DFL (lo cambia use_feat_dir)
@@ -124,6 +125,20 @@ VERSIONS["b2b"] = CONFIG_B2B
 # de degradación 1: 1000 + índice del partido); features en feat_sc_c1. Solo para las secuencias de la red; no se entrega.
 CONFIG_V14C1 = dict(CONFIG_V14, name="e1_v14c1", feat="feat_sc_c1", deg_seed=1)
 VERSIONS["v14c1"] = CONFIG_V14C1
+# e1_v13s / e1_v14s (14/11, exp-148 / exp-150): candidatas de Pablo, no adoptadas. Intercambio de equipos en el
+# entrenamiento de los árboles (P_ball y P_free): cada partido de la DFL entra dos veces, tal cual y con local y visitante
+# intercambiados (etiqueta invertida, mismos pesos por posesión). Las features de la copia las calcula build() sobre el
+# mismo partido degradado con `team` invertido (degradar primero e intercambiar después; la degradación no lee `team`):
+# `make_e1.py build <partido> swap`, en SWAP_FEAT. Las copias van detrás de los 7 partidos y en su orden. Todo decidido
+# con datos externos (juez DFL suave / duro dejando un partido fuera); nada de BAR-ATH.
+CONFIG_V13S = dict(CONFIG_V13, name="e1_v13s", swap=True)
+# e1_v14s: e1_v14 (la red y su mezcla, sin cambios) con los árboles de e1_v13s. T de la regla de igual ritmo frente a
+# e1_v14 en los jueces DFL suave + duro (exp-150, xswap_v14_judge.py, valor tal cual; redes por pliegue entrenadas en
+# la máquina de Pablo).
+CONFIG_V14S = dict(CONFIG_V14, name="e1_v14s", swap=True, temp=0.3216796875)
+VERSIONS["v13s"] = CONFIG_V13S
+VERSIONS["v14s"] = CONFIG_V14S
+SWAP_FEAT = "feat_swap_sc"  # e1_v13s / e1_v14s: features de las copias intercambiadas (degradación de feat_sc)
 KICKOFF_MAX_S = 600  # salvaguarda a priori: si la fase de saque cae a más de 10 min del inicio del bloque, no se usa
 
 
@@ -182,8 +197,23 @@ SKILLCORNER_CAMERA = os.path.join(dfllib.DATA, "cache", "skillcorner_camera.json
 DEG_SEED = 0
 
 
+def use_swap_dir():
+    """e1_v13s / e1_v14s: FEAT_DIR pasa a SWAP_FEAT. Se llama después de use_feat_dir de esas versiones: las copias se
+    degradan como feat_sc (modelo de huecos de SkillCorner, semilla 0, oclusiones 0,07 / 4 s, sin ventana de cámara)."""
+    global FEAT_DIR
+    assert os.path.basename(FEAT_DIR) == "feat_sc" and dfllib.GAP_MODEL != GAP_MODEL_BARATH and DEG_SEED == 0 \
+        and dfllib.OCCLUSION is None and dfllib.CAMERA is None, "SWAP_FEAT solo vale con la degradación de feat_sc"
+    FEAT_DIR = os.path.join(dfllib.CACHE, SWAP_FEAT)
+
+
 def feat_path(mid):
     return os.path.join(FEAT_DIR, mid + ".npz")
+
+
+def swap_game(g):
+    """e1_v13s: el mismo partido con los equipos intercambiados (team 0 <-> 1); posiciones, balón y partes intactos."""
+    assert set(np.unique(g.team)) <= {0, 1}, "team solo puede tener 0 y 1"
+    return Game(g.gid, g.xy, (1 - g.team).astype(np.int8), g.ball, g.period, g.events)
 
 
 class _NoLabels:
@@ -199,14 +229,18 @@ def _no_labels(tr):
     return _NoLabels()
 
 
-def build(mid):
+def build(mid, swap=False):
     """Features de un partido de la DFL degradado (nivel 2, semilla 0, modelo de huecos nuevo) y su máscara de balón.
 
     Auditoría H1 (11/11): mf.ball_families() ejecuta fb_ball.py hasta el corte, y su línea `lab = labels(tr)` llamaba a
     featlib.labels, que lee la verdad pública (common.gt_codes) aunque las features no la usan. Ahora la verdad queda
     bloqueada (forbid_public_truth: cualquier apertura de un fichero de verdad hace fallar el script) y labels se
     sustituye, como en barath_features.py, por una función que no lee nada y cuyo resultado falla si se usa.
+    swap=True (e1_v13s, exp-148): el mismo partido degradado con los equipos intercambiados después de degradar
+    (swap_game), en SWAP_FEAT. Mismo código de features.
     """
+    if swap:
+        use_swap_dir()
     if os.path.exists(feat_path(mid)):
         return
     dfllib.forbid_public_truth()
@@ -214,6 +248,8 @@ def build(mid):
     featlib.labels = _no_labels
     try:
         g, _ = degraded_game(mid, DEG_SEED)
+        if swap:
+            g = swap_game(g)
         periods = mf.periods_of(g)
         tr = mf.as_tracking(g)
         mf.point_globals_at(tr, periods)
@@ -291,6 +327,39 @@ def spell_weights(mids, t_ctrl, w_min):
         assert (dur[idx] > 0).all(), "fila de entrenamiento fuera de una posesión"
         ws.append(1.0 / np.maximum(dur[idx], w_min))
     return ws
+
+
+def swap_training(mids, t_ctrl):
+    """e1_v13s (exp-148): filas de entrenamiento de las copias con los equipos intercambiados (SWAP_FEAT).
+
+    Las mismas filas que team_training / ctxlib.train_rows del partido original (la máscara de balón visible de la copia
+    es la misma: se comprueba) con la etiqueta invertida (1 - y). Los pesos son los de spell_weights del original (la
+    duración de las posesiones no cambia con el intercambio). El contexto de P_free (Xc) se calcula sobre las features
+    intercambiadas. Una lista por partido, en el orden de mids.
+    """
+    import ctxlib as ctx
+    global FEAT_DIR
+    vis = [load_train(mid)[4] for mid in mids]
+    old = FEAT_DIR
+    use_swap_dir()
+    try:
+        assert all(np.array_equal(v, load_train(mid)[4]) for v, mid in zip(vis, mids)), "otra máscara de balón visible"
+        Xfs, Xbs, ys = team_training(mids, t_ctrl)
+        Xcs, ycs = ctx.train_rows(mids)
+    finally:
+        FEAT_DIR = old
+    assert all(np.array_equal(a, b) for a, b in zip(ys, ycs)), "filas distintas entre P_ball y P_free"
+    return dict(Xf=Xfs, Xb=Xbs, Xc=Xcs, y=[(1 - y).astype(np.int8) for y in ys])
+
+
+def fit_pf_swap(mids, ws, sw):
+    """e1_v13s: ctxlib.fit_pf con las filas de las copias intercambiadas (swap_training) detrás de las de los partidos;
+    ws ya trae los pesos de las dos mitades."""
+    import ctxlib as ctx
+    Xs, ys = ctx.train_rows(mids)
+    Xs, ys = Xs + sw["Xc"], ys + sw["y"]
+    assert [len(w) for w in ws] == [len(y) for y in ys], "pesos y filas distintos"
+    return [fit_external(Xs, ys, s, ws) for s in SEEDS]
 
 
 def fit_team(Xfs, Xbs, ys, ws=None):
@@ -394,13 +463,22 @@ def build_inputs(cfg):
     if cfg.get("w_spell"):  # e1_v7: pesos por duración de la posesión (exp-110)
         assert not cfg["metrica"] and cfg.get("ctx")
         ws = spell_weights(mids, cfg["t_ctrl"], cfg["w_spell"])
+    sw = None
+    if cfg.get("swap"):  # e1_v13s (exp-148): las copias intercambiadas van detrás de los 7 partidos, en el mismo orden
+        assert not cfg["metrica"] and cfg.get("ctx") and ws is not None
+        sw = swap_training(mids, cfg["t_ctrl"])
+        extra, ws = list(zip(sw["Xf"], sw["Xb"], sw["y"])), ws + ws
     md = fit_team(*team_training(mids, cfg["t_ctrl"], extra), ws)
+    if sw is not None:
+        print(f"{cfg['name']}: filas de equipo {2 * sum(map(len, sw['y']))} (la mitad, copias intercambiadas con "
+              f"etiqueta media {np.concatenate(sw['y']).mean():.4f}); prior ponderado {md['prior']!r}", flush=True)
     pv, pf, prior = team_probs(md, X_free, X_ball)
     if cfg.get("ctx"):
         import ctxlib as ctx  # P_free con contexto temporal (exp-087), mismas filas y etiqueta
         assert cfg["t_ctrl"] == 1.0 and not cfg["metrica"]
         pb = np.mean([c.predict_proba(X_ball)[:, 1] for c in md["pb"]], 0)
-        pf = ctx.predict(ctx.fit_pf(mids, ws), ctx.context(X_free, ctx.seg_ids(len(X_free), halves)))
+        pf = ctx.predict(ctx.fit_pf(mids, ws) if sw is None else fit_pf_swap(mids, ws, sw),
+                         ctx.context(X_free, ctx.seg_ids(len(X_free), halves)))
         pv = product(pb, pf, prior)
     del X_free, X_ball
     if cfg.get("tcn"):  # e1_v14 (exp-139): mezcla con la red temporal, igual que dfl_tcn_judge.py
@@ -488,7 +566,10 @@ if __name__ == "__main__":
     # features de la carpeta por defecto (feat_v2). Se registra el script como make_e1 para que usen la misma.
     assert sys.modules.get("make_e1") in (None, sys.modules[__name__]), "make_e1 ya importado por otra vía"
     sys.modules["make_e1"] = sys.modules[__name__]
-    if len(sys.argv) > 1 and sys.argv[1] == "build":  # build <partido> [versión]
+    if len(sys.argv) > 3 and sys.argv[1] == "build" and sys.argv[3] == "swap":  # e1_v13s: build <partido> swap
+        use_feat_dir(CONFIG_V13S)  # degradación de feat_sc (modelo de huecos de SkillCorner)
+        build(sys.argv[2], swap=True)
+    elif len(sys.argv) > 1 and sys.argv[1] == "build":  # build <partido> [versión]
         use_feat_dir(VERSIONS[sys.argv[3]] if len(sys.argv) > 3 else CONFIG)  # features con su modelo de huecos
         build(sys.argv[2])
     elif len(sys.argv) > 1 and sys.argv[1] in VERSIONS:
